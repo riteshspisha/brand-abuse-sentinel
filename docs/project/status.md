@@ -104,6 +104,12 @@ on 2026-11-25 on a pre-existing lab-mode DNS lookup, since fixed, and then passe
 integration commit (622 passed, 0 skipped). It is not promoted: release acceptance (U3) and production acceptance
 (G8) take their own evidence. Compose starts by ID (U13) have not started.
 
+U13's first step, the G1 stream filter (`scripts/service-account/stream_filter.py`), is
+development-tested offline only: nothing calls it yet, no real daemon has received a
+filtered stream, and it refuses the release image's configuration until that shape is
+recorded ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
+It remains a proposed control.
+
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are
 procedural.
