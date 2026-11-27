@@ -16,7 +16,10 @@ and `oci-layout`, then two zero blocks and the end of input. Anything else is re
 other member types (links, devices, PAX, GNU), other paths, duplicate members, other
 header encodings, unknown JSON keys (exact case), any `annotations`, non-empty
 `RepoTags`, and a manifest whose digest is not the expected ID (under the containerd
-store the image ID is the manifest digest, U15 constraint 1).
+store the image ID is the manifest digest, U15 constraint 1). The metadata shapes are
+U15's plus those of the representative sandbox-image build (Phase C, 2026-11-27): the
+configuration keys Cmd, Env, User and WorkingDir, history entries' created_by and
+empty_layer, and the Docker gzip layer media type beside the OCI one.
 
 How a refusal stays safe (U15 constraint 3, DV3):
 - `index.json`, the only member DV8 found the daemon reads names from, and everything
@@ -81,14 +84,23 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 INDEX_MT = "application/vnd.oci.image.index.v1+json"
 MANIFEST_MT = "application/vnd.oci.image.manifest.v1+json"
 CONFIG_MT = "application/vnd.oci.image.config.v1+json"
-LAYER_MT = "application/vnd.oci.image.layer.v1.tar+gzip"
+# Exactly the two layer media types of the representative build: the legacy builder
+# wrote its `COPY dir:` layer with the Docker type and the others with the OCI type.
+LAYER_MTS = frozenset(
+    {
+        "application/vnd.oci.image.layer.v1.tar+gzip",
+        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+    }
+)
 # DV8: the two keys the daemon honoured as names. Refused anywhere they could appear.
 NAME_KEYS = frozenset({"io.containerd.image.name", "org.opencontainers.image.ref.name"})
 
 # Every accepted JSON object, as {kind: (required keys, optional keys)}, exactly as U15
-# recorded `docker save <ID>` (DV1, DV8). Keys are exact-case; any other key is refused.
-# Widening an entry needs a recorded shape (the release stream's own DV8 record in U3)
-# and the owner's decision, never the implementer's.
+# recorded `docker save <ID>` (DV1, DV8) and as the representative build showed (Phase C,
+# owner decision of 2026-11-27: config Cmd, Env, User, WorkingDir; history created_by,
+# empty_layer). Keys are exact-case; any other key is refused, and each value has one
+# exact type (TYPES). Widening an entry needs a recorded shape and the owner's decision,
+# never the implementer's.
 SCHEMA: dict[str, tuple[frozenset, frozenset]] = {
     "oci-layout": (frozenset({"imageLayoutVersion"}), frozenset()),
     "index.json": (frozenset({"schemaVersion", "mediaType", "manifests"}), frozenset()),
@@ -99,8 +111,11 @@ SCHEMA: dict[str, tuple[frozenset, frozenset]] = {
         frozenset({"created", "history", "config"}),
     ),
     "config rootfs": (frozenset({"type", "diff_ids"}), frozenset()),
-    "config history entry": (frozenset(), frozenset({"created", "comment"})),
-    "config config": (frozenset(), frozenset({"Labels"})),
+    "config history entry": (
+        frozenset(),
+        frozenset({"created", "comment", "created_by", "empty_layer"}),
+    ),
+    "config config": (frozenset(), frozenset({"Labels", "Cmd", "Env", "User", "WorkingDir"})),
     "manifest.json entry": (frozenset({"Config", "Layers"}), frozenset({"RepoTags"})),
 }
 # The fixed values those objects must carry (and descriptors' mediaType, per role above).
@@ -289,9 +304,60 @@ def _list(value: object, what: str, *, nonempty: bool = False) -> list:
     return value
 
 
-def descriptor(value: object, what: str, media_type: str) -> tuple[str, int]:
+def _bool(value: object, what: str) -> bool:
+    if type(value) is not bool:
+        raise Refused("schema", f"{what}: not a boolean")
+    return value
+
+
+def _strings(value: object, what: str) -> list:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise Refused("schema", f"{what}: not a list of strings")
+    return value
+
+
+def _labels(value: object, what: str) -> dict:
+    if not isinstance(value, dict):
+        raise Refused("schema", f"{what}: not an object")
+    for key, item in value.items():
+        if key in NAME_KEYS:
+            raise Refused("schema", f"config label {safe(key)} is a name key")
+        _str(item, f"{what} value")
+    return value
+
+
+# The one type of each value in the two objects whose keys vary (SCHEMA above).
+TYPES = {
+    "config history entry": {
+        "created": _str,
+        "comment": _str,
+        "created_by": _str,
+        "empty_layer": _bool,
+    },
+    "config config": {
+        "Labels": _labels,
+        "Cmd": _strings,
+        "Env": _strings,
+        "User": _str,
+        "WorkingDir": _str,
+    },
+}
+
+
+def _typed(value: object, kind: str, what: str) -> dict:
+    """`value` as an object of `kind`, each value of its one type in TYPES."""
+    obj = _obj(value, kind, what)
+    for key, item in obj.items():
+        TYPES[kind][key](item, f"{what} {key}")
+    return obj
+
+
+def descriptor(value: object, what: str, media_types: frozenset[str]) -> tuple[str, int]:
     obj = _obj(value, "descriptor", what)
-    _eq(obj["mediaType"], media_type, f"{what} mediaType")
+    media_type = obj["mediaType"]
+    if not isinstance(media_type, str) or media_type not in media_types:
+        allowed = " or ".join(sorted(media_types))
+        raise Refused("schema", f"{what} mediaType: {safe(repr(media_type))} is not {allowed}")
     return _digest(obj["digest"], f"{what} digest"), _int(obj["size"], f"{what} size")
 
 
@@ -299,9 +365,9 @@ def parse_manifest(data: bytes) -> tuple[tuple[str, int], list[tuple[str, int]]]
     obj = _obj(load_json(data, "manifest"), "manifest")
     _eq(obj["schemaVersion"], SCHEMA_VERSION, "manifest schemaVersion")
     _eq(obj["mediaType"], MANIFEST_MT, "manifest mediaType")
-    config = descriptor(obj["config"], "manifest config", CONFIG_MT)
+    config = descriptor(obj["config"], "manifest config", frozenset({CONFIG_MT}))
     layers = [
-        descriptor(d, "manifest layer", LAYER_MT)
+        descriptor(d, "manifest layer", LAYER_MTS)
         for d in _list(obj["layers"], "layers", nonempty=True)
     ]
     return config, layers
@@ -320,18 +386,9 @@ def parse_config(data: bytes) -> int:
     for item in diff_ids:
         _digest(item, "config diff_id")
     for entry in _list(obj.get("history", []), "config history"):
-        entry = _obj(entry, "config history entry")
-        for value in entry.values():
-            _str(value, "config history value")
+        _typed(entry, "config history entry", "config history")
     if "config" in obj:
-        inner = _obj(obj["config"], "config config")
-        labels = inner.get("Labels", {})
-        if not isinstance(labels, dict):
-            raise Refused("schema", "config Labels: not an object")
-        for key, value in labels.items():
-            if key in NAME_KEYS:
-                raise Refused("schema", f"config label {safe(key)} is a name key")
-            _str(value, "config label value")
+        _typed(obj["config"], "config config", "config config")
     return len(diff_ids)
 
 
@@ -342,7 +399,7 @@ def parse_index(data: bytes) -> tuple[str, int]:
     manifests = _list(obj["manifests"], "index.json manifests")
     if len(manifests) != 1:
         raise Refused("schema", f"index.json names {len(manifests)} manifests, not one")
-    return descriptor(manifests[0], "index.json manifest", MANIFEST_MT)
+    return descriptor(manifests[0], "index.json manifest", frozenset({MANIFEST_MT}))
 
 
 def parse_docker_manifest(data: bytes) -> tuple[str, list[str]]:

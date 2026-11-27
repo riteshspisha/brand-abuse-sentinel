@@ -13,6 +13,7 @@ does with any archive: that is U13's real-daemon filter acceptance test.
 
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import signal
@@ -40,6 +41,8 @@ INDEX_MT = "application/vnd.oci.image.index.v1+json"
 MANIFEST_MT = "application/vnd.oci.image.manifest.v1+json"
 CONFIG_MT = "application/vnd.oci.image.config.v1+json"
 LAYER_MT = "application/vnd.oci.image.layer.v1.tar+gzip"
+# The legacy builder's `COPY dir:` layer in the representative build (Phase C, 2026-11-27).
+DOCKER_LAYER_MT = "application/vnd.docker.image.rootfs.diff.tar.gzip"
 
 
 # --- archive construction (Go archive/tar ustar, as DV1 recorded) ------------------
@@ -115,6 +118,10 @@ class Image:
     index_extra: dict = field(default_factory=dict)
     repo_tags: object = None
     drop_repo_tags: bool = False
+    raw_config: bytes | None = None  # used verbatim in place of config_obj()
+    media_types: list | None = None  # per layer; LAYER_MT for each if None
+    manifest_indent: int | None = None  # the representative manifest is indented
+    raw_manifest: bytes | None = None  # used verbatim in place of manifest_obj()
 
     def config_obj(self) -> dict:
         obj = {
@@ -133,7 +140,7 @@ class Image:
         return obj
 
     def config(self) -> bytes:
-        return dumps(self.config_obj())
+        return self.raw_config if self.raw_config is not None else dumps(self.config_obj())
 
     def manifest_obj(self) -> dict:
         cfg = self.config()
@@ -142,15 +149,24 @@ class Image:
             "mediaType": MANIFEST_MT,
             "config": {"mediaType": CONFIG_MT, "digest": digest(cfg), "size": len(cfg)},
             "layers": [
-                {"mediaType": LAYER_MT, "digest": digest(lay), "size": len(lay)}
-                for lay in self.layers
+                {"mediaType": mt, "digest": digest(lay), "size": len(lay)}
+                for mt, lay in zip(
+                    self.media_types or [LAYER_MT] * len(self.layers), self.layers, strict=True
+                )
             ],
         }
         obj.update(self.manifest_extra)
         return obj
 
     def manifest(self) -> bytes:
-        return dumps(self.manifest_obj())
+        if self.raw_manifest is not None:
+            return self.raw_manifest
+        obj = self.manifest_obj()
+        if self.manifest_indent is None:
+            return dumps(obj)
+        # The representative manifest's key order and layout (Go's json.MarshalIndent).
+        first = {k: obj[k] for k in ("mediaType", "schemaVersion") if k in obj}
+        return json.dumps(first | obj, indent=self.manifest_indent).encode()
 
     @property
     def id(self) -> str:
@@ -518,8 +534,8 @@ def test_repositories_member_is_refused(filt):
     ("where", "extra"),
     [
         ("config", {"author": "x"}),
-        ("config", {"config": {"Labels": {}, "Env": ["A=1"]}}),
-        ("config", {"history": [{"created": "x", "created_by": "RUN x"}]}),
+        ("config", {"config": {"Labels": {}, "Entrypoint": ["/bin/sh"]}}),
+        ("config", {"history": [{"created": "x", "author": "x"}]}),
         ("config", {"rootfs": {"type": "layers", "diff_ids": [], "extra": 1}}),
         ("config", {"architecture": "arm64"}),
         ("manifest", {"subject": {}}),
@@ -1385,3 +1401,601 @@ def test_passing_run_reports_index_sent(filt):
     run = filt(image.archive(), image.id)
     assert run.rc == EXIT_PASS
     assert run.report["index_sent"] is True
+
+
+# --- the representative build's metadata (owner decisions of 2026-11-27) -----------
+#
+# Phase C built the sandbox image once from the accepted U13a commit with the actual
+# Dockerfile (legacy builder, containerd image store) and characterized `docker save <ID>`.
+# Its configuration has `config.config` keys Cmd, Env, User, WorkingDir and Labels, and
+# history entries with created_by and empty_layer. One layer, the legacy builder's
+# `COPY dir:` layer, has the Docker gzip media type; the other six have the OCI one.
+# The owner approved exactly these shapes. The files under fixtures/g1_representative
+# are that build's config, manifest, index.json and manifest.json, byte for byte, as
+# preserved in the sealed Phase C evidence. The archive itself was deleted at teardown,
+# so the archives below pair the verbatim config with small synthetic layers: they are
+# shaped like the representative archive and are not it.
+
+REP = Path(__file__).parent / "fixtures" / "g1_representative"
+REP_SHA256 = {
+    "config.json": "b610178f32ccfb754d2cc18e4bd828f1c1071d95f36f319cae1bfa1df3b19fa3",
+    "manifest.json": "ec446bf532d636bce20d55e636d0d2536f65ca8cc5584b7219c1e9aa3a685d17",
+    "index.json": "174caf4dd0b79892ef64b5782b5c41da014733d788f3f3e3aac722c6b97a7ecb",
+    "docker-manifest.json": "303b34850ffe00dbe68150af80966eb9d4eda6e63d0aacead5540b9d6300770d",
+}
+REP_ID = "sha256:" + REP_SHA256["manifest.json"]
+REP_MEDIA_TYPES = [LAYER_MT] * 5 + [DOCKER_LAYER_MT] + [LAYER_MT]
+NAME = "docker.io/library/brandsentinel-sandbox:local"
+
+
+def rep_bytes(name: str) -> bytes:
+    return (REP / name).read_bytes()
+
+
+def rep_config() -> dict:
+    return json.loads(rep_bytes("config.json"))
+
+
+def rep_image(
+    config: dict | None = None,
+    media_types: list | None = None,
+    raw_config: bytes | None = None,
+    **kw,
+) -> Image:
+    """Seven synthetic layers under the representative config (verbatim unless given)."""
+    raw = raw_config or (rep_bytes("config.json") if config is None else dumps(config))
+    return Image(
+        layers=[gz_layer(b"rep%d" % i) for i in range(7)],
+        raw_config=raw,
+        media_types=list(REP_MEDIA_TYPES if media_types is None else media_types),
+        manifest_indent=4,
+        **kw,
+    )
+
+
+def filter_module():
+    spec = importlib.util.spec_from_file_location("g1_stream_filter", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def refused_for(run: Run, reason: str, detail: str) -> None:
+    """Refused for `reason`, by the control named in `detail`, not an earlier one."""
+    refused(run, reason)
+    assert detail in run.report["detail"], run.report
+
+
+def passes(filt, image: Image) -> None:
+    data = image.archive()
+    dry = filt(data, image.id, dry_run=True)
+    assert dry.rc == EXIT_PASS, dry.report
+    assert dry.report["sha256_forwarded"] == digest(data)[7:]
+    run = filt(data, image.id)
+    assert run.rc == EXIT_PASS, (run.report, run.stderr)
+    assert run.report["loaded_id"] == image.id
+    assert run.received == data
+    assert run.saw_eof
+
+
+def test_representative_fixtures_are_the_characterized_bytes():
+    for name, sha in REP_SHA256.items():
+        assert hashlib.sha256(rep_bytes(name)).hexdigest() == sha, name
+    manifest = json.loads(rep_bytes("manifest.json"))
+    assert [d["mediaType"] for d in manifest["layers"]] == REP_MEDIA_TYPES
+    assert manifest["config"]["digest"] == "sha256:" + REP_SHA256["config.json"]
+    config = rep_config()
+    assert sorted(config["config"]) == ["Cmd", "Env", "Labels", "User", "WorkingDir"]
+    assert {k for e in config["history"] for k in e} == {
+        "created",
+        "created_by",
+        "comment",
+        "empty_layer",
+    }
+
+
+def test_representative_metadata_members_are_accepted_verbatim():
+    f = filter_module()
+    config = rep_bytes("config.json")
+    manifest = rep_bytes("manifest.json")
+    assert f.parse_config(config) == 7
+    (config_digest, config_size), layers = f.parse_manifest(manifest)
+    assert (config_digest, config_size) == (digest(config), len(config))
+    assert len(layers) == 7
+    assert f.parse_index(rep_bytes("index.json")) == (REP_ID, len(manifest))
+    f._bind_docker_manifest(
+        rep_bytes("docker-manifest.json"), ((config_digest, config_size), layers)
+    )
+
+
+def test_representative_shaped_archive_is_forwarded_hash_equal_and_loads(filt):
+    image = rep_image()
+    assert image.config() == rep_bytes("config.json")
+    # The same manifest as the representative build's, but for the layers' digests and sizes.
+    real = json.loads(rep_bytes("manifest.json"))
+    ours = json.loads(image.manifest())
+    for doc in (real, ours):
+        for layer in doc["layers"]:
+            del layer["digest"], layer["size"]
+    assert list(ours) == list(real)
+    assert ours == real
+    passes(filt, image)
+
+
+@pytest.mark.parametrize(
+    ("inner", "history"),
+    [
+        ({"Cmd": ["/bin/bash"]}, None),
+        ({"Env": ["LANG=C.UTF-8"]}, None),
+        ({"User": "pwuser"}, None),
+        ({"WorkingDir": "/tmp"}, None),
+        ({}, {"created": "2026-11-27T10:12:53Z", "created_by": "/bin/sh -c #(nop) WORKDIR /tmp"}),
+        ({}, {"created": "2026-11-27T10:12:53Z", "empty_layer": True}),
+        ({}, {"empty_layer": False}),
+    ],
+    ids=["Cmd", "Env", "User", "WorkingDir", "created_by", "empty_layer", "empty_layer-false"],
+)
+def test_each_newly_allowed_field_is_accepted_alone(filt, inner, history):
+    # On the DV1 shape, which passed before: one new field at a time.
+    config = Image().config_obj()
+    config["config"].update(inner)
+    if history is not None:
+        config["history"] = [history]
+    passes(filt, Image(config_extra=config))
+
+
+@pytest.mark.parametrize(
+    "media_types",
+    [[DOCKER_LAYER_MT], [DOCKER_LAYER_MT, DOCKER_LAYER_MT], [LAYER_MT, DOCKER_LAYER_MT]],
+    ids=["docker-only", "docker-twice", "mixed"],
+)
+def test_each_approved_layer_media_type_is_accepted(filt, media_types):
+    layers = [gz_layer(b"mt%d" % i) for i in range(len(media_types))]
+    passes(filt, Image(layers=layers, media_types=media_types))
+
+
+def test_all_oci_and_all_docker_representative_layers_are_accepted(filt):
+    passes(filt, rep_image(media_types=[LAYER_MT] * 7))
+    passes(filt, rep_image(media_types=[DOCKER_LAYER_MT] * 7))
+
+
+# Wrong types, one field at a time on the representative config.
+
+WRONG_INNER = [
+    ("Cmd", "/bin/bash"),
+    ("Cmd", None),
+    ("Cmd", [1]),
+    ("Cmd", [["/bin/bash"]]),
+    ("Cmd", ["/bin/bash", None]),
+    ("Cmd", {"0": "/bin/bash"}),
+    ("Cmd", True),
+    ("Env", "LANG=C.UTF-8"),
+    ("Env", None),
+    ("Env", [1]),
+    ("Env", [{"LANG": "C.UTF-8"}]),
+    ("Env", ["LANG=C.UTF-8", 2]),
+    ("Env", {"LANG": "C.UTF-8"}),
+    ("User", 1000),
+    ("User", None),
+    ("User", ["pwuser"]),
+    ("User", {"name": "pwuser"}),
+    ("User", True),
+    ("WorkingDir", None),
+    ("WorkingDir", ["/tmp"]),
+    ("WorkingDir", 1),
+    ("WorkingDir", {}),
+    ("Labels", ["x"]),
+    ("Labels", {"k": 1}),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), WRONG_INNER, ids=[f"{k}-{v!r}" for k, v in WRONG_INNER])
+def test_wrong_type_in_config_config_is_refused(filt, key, value):
+    config = rep_config()
+    config["config"][key] = value
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", f"config {key}")
+
+
+WRONG_HISTORY = [
+    (16, "created_by", None),
+    (16, "created_by", 1),
+    (16, "created_by", ["RUN x"]),
+    (16, "created_by", {}),
+    (16, "created_by", True),
+    (0, "empty_layer", "true"),
+    (0, "empty_layer", "false"),
+    (0, "empty_layer", 1),
+    (0, "empty_layer", 0),
+    (0, "empty_layer", 1.0),
+    (0, "empty_layer", None),
+    (0, "empty_layer", []),
+    (0, "empty_layer", {}),
+    (5, "comment", 1),
+    (5, "created", 1),
+]
+
+
+@pytest.mark.parametrize(
+    ("entry", "key", "value"), WRONG_HISTORY, ids=[f"{k}-{v!r}" for _, k, v in WRONG_HISTORY]
+)
+def test_wrong_type_in_a_history_entry_is_refused(filt, entry, key, value):
+    config = rep_config()
+    config["history"][entry][key] = value
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", f"config history {key}")
+
+
+@pytest.mark.parametrize("where", ["Env", "Cmd", "User", "WorkingDir", "created_by"])
+def test_lone_surrogate_in_a_new_field_is_refused(filt, where):
+    config = rep_config()
+    marker = "SURROGATE-MARKER"
+    if where in ("Env", "Cmd"):
+        config["config"][where] = [marker]
+    elif where == "created_by":
+        config["history"][16]["created_by"] = marker
+    else:
+        config["config"][where] = marker
+    raw = dumps(config).replace(marker.encode(), b"\\ud800")
+    image = rep_image(raw_config=raw)
+    refused_for(filt(image.archive(), image.id), "schema", "lone surrogate")
+
+
+# Sizes: the 1 MiB cap on any JSON blob bounds every new field.
+
+
+def _config_of_size(total: int) -> bytes:
+    config = rep_config()
+    config["config"]["WorkingDir"] = ""
+    base = len(dumps(config))
+    config["config"]["WorkingDir"] = "/" + "x" * (total - base - 1)
+    raw = dumps(config)
+    assert len(raw) == total
+    return raw
+
+
+def test_config_at_the_json_blob_cap_is_accepted(filt):
+    image = rep_image(raw_config=_config_of_size(1024 * 1024))
+    run = filt(image.archive(), image.id, dry_run=True)
+    assert run.rc == EXIT_PASS, run.report
+
+
+def test_config_one_byte_over_the_json_blob_cap_is_refused(filt):
+    image = rep_image(raw_config=_config_of_size(1024 * 1024 + 1))
+    refused_for(filt(image.archive(), image.id), "size", "JSON blob")
+
+
+@pytest.mark.parametrize("where", ["Env", "Cmd", "created_by"])
+def test_oversized_new_field_is_refused_by_the_blob_cap(filt, where):
+    config = rep_config()
+    big = "x" * (2 * 1024 * 1024)
+    if where == "created_by":
+        config["history"][16]["created_by"] = big
+    else:
+        config["config"][where] = [big]
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "size", "JSON blob")
+
+
+# Unknown keys, exact case, one at a time.
+
+UNKNOWN_INNER = [
+    "Entrypoint",
+    "ExposedPorts",
+    "Volumes",
+    "OnBuild",
+    "Healthcheck",
+    "StopSignal",
+    "ArgsEscaped",
+    "Shell",
+    "Hostname",
+    "Image",
+    "env",
+    "ENV",
+    "cmd",
+    "user",
+    "workingdir",
+    "Workingdir",
+    "labels",
+    "Env ",
+]
+
+
+@pytest.mark.parametrize("key", UNKNOWN_INNER)
+def test_unknown_config_config_key_is_refused(filt, key):
+    config = rep_config()
+    config["config"][key] = ["x"]
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", f"unknown keys [{key!r}]")
+
+
+@pytest.mark.parametrize(
+    "key", ["author", "Created_By", "createdBy", "emptyLayer", "EMPTY_LAYER", "created_by "]
+)
+def test_unknown_history_key_is_refused(filt, key):
+    config = rep_config()
+    config["history"][16][key] = "x"
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", f"unknown keys [{key!r}]")
+
+
+@pytest.mark.parametrize(
+    "key", ["container_config", "author", "docker_version", "Config", "variant"]
+)
+def test_unknown_top_level_config_key_is_still_refused(filt, key):
+    config = rep_config()
+    config[key] = {}
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", f"unknown keys [{key!r}]")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (b'"User":"pwuser"', b'"User":"pwuser","User":"root"'),
+        (b'"WorkingDir":"/tmp"', b'"WorkingDir":"/tmp","WorkingDir":"/"'),
+        (b'"Cmd":["/bin/bash"]', b'"Cmd":["/bin/bash"],"Cmd":["/bin/sh"]'),
+        (b'"empty_layer":true', b'"empty_layer":true,"empty_layer":false'),
+        (b'"Env":[', b'"Env":["A=1"],"Env":['),
+    ],
+    ids=["User", "WorkingDir", "Cmd", "empty_layer", "Env"],
+)
+def test_duplicate_new_key_is_refused(filt, old, new):
+    raw = rep_bytes("config.json")
+    assert old in raw
+    image = rep_image(raw_config=raw.replace(old, new, 1))
+    refused_for(filt(image.archive(), image.id), "schema", "duplicate JSON key")
+
+
+# Layer media types: exactly the two observed literals.
+
+BAD_LAYER_MT = [
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+    "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
+    "application/vnd.docker.image.rootfs.diff.tar",
+    "application/vnd.docker.image.rootfs.diff.tar.GZIP",
+    "Application/vnd.oci.image.layer.v1.tar+gzip",
+    DOCKER_LAYER_MT + " ",
+    " " + LAYER_MT,
+    LAYER_MT + "\n",
+    LAYER_MT + "\u0000",
+    LAYER_MT + ";charset=utf-8",
+    LAYER_MT + "+gzip",
+    DOCKER_LAYER_MT + ".gzip",
+    CONFIG_MT,
+    MANIFEST_MT,
+    INDEX_MT,
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "",
+    None,
+    1,
+    True,
+    [LAYER_MT],
+    {"mediaType": LAYER_MT},
+]
+
+
+@pytest.mark.parametrize("value", BAD_LAYER_MT, ids=[repr(v) for v in BAD_LAYER_MT])
+def test_unapproved_layer_media_type_is_refused(filt, value):
+    media_types = list(REP_MEDIA_TYPES)
+    media_types[5] = value
+    image = rep_image(media_types=media_types)
+    refused_for(filt(image.archive(), image.id), "schema", "manifest layer mediaType")
+
+
+@pytest.mark.parametrize("position", [0, 6])
+def test_one_unapproved_layer_among_approved_ones_is_refused(filt, position):
+    media_types = list(REP_MEDIA_TYPES)
+    media_types[position] = "application/vnd.oci.image.layer.v1.tar+zstd"
+    image = rep_image(media_types=media_types)
+    refused_for(filt(image.archive(), image.id), "schema", "manifest layer mediaType")
+
+
+@pytest.mark.parametrize(
+    "value", [DOCKER_LAYER_MT, LAYER_MT, "application/vnd.docker.container.image.v1+json"]
+)
+def test_config_descriptor_media_type_is_unchanged(filt, value):
+    image = rep_image()
+    manifest = image.manifest_obj()
+    manifest["config"]["mediaType"] = value
+    image.manifest_extra = {"config": manifest["config"]}
+    refused_for(filt(image.archive(), image.id), "schema", "manifest config mediaType")
+
+
+def test_docker_manifest_media_type_in_index_is_refused(filt):
+    image = rep_image(
+        index_entry_extra={"mediaType": "application/vnd.docker.distribution.manifest.v2+json"}
+    )
+    refused_for(filt(image.archive(), image.id), "schema", "index.json manifest mediaType")
+
+
+# Name-like text in the newly allowed fields. DV8 found that only index.json descriptor
+# annotations name an image, so the filter accepts these as ordinary text. Whether a real
+# daemon ignores them is the configuration-naming probe of U13's real-daemon gate.
+
+NAME_LIKE = [
+    ("Env", ["IMAGE=" + NAME, "io.containerd.image.name=" + NAME]),
+    ("Env", ["org.opencontainers.image.ref.name=local"]),
+    ("Cmd", [NAME]),
+    ("User", NAME),
+    ("WorkingDir", "/io.containerd.image.name=" + NAME),
+    (
+        "created_by",
+        "LABEL io.containerd.image.name=" + NAME + " org.opencontainers.image.ref.name=local",
+    ),
+    ("comment", "org.opencontainers.image.ref.name=local"),
+    ("Labels", {"org.opencontainers.image.title": NAME}),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), NAME_LIKE, ids=[k for k, _ in NAME_LIKE])
+def test_name_like_text_in_an_allowed_field_is_plain_text(filt, key, value):
+    config = rep_config()
+    if key in ("created_by", "comment"):
+        config["history"][16][key] = value
+    else:
+        config["config"][key] = value
+    passes(filt, rep_image(config))
+
+
+# Identity binding on the representative shape.
+
+
+def test_representative_config_digest_mismatch_is_refused(filt):
+    image = rep_image()
+    manifest = image.manifest_obj()
+    manifest["config"]["digest"] = digest(b"another config")
+    image.manifest_extra = {"config": manifest["config"]}
+    refused_for(filt(image.archive(), image.id), "identity", "blobs present")
+
+
+def test_representative_config_size_mismatch_is_refused(filt):
+    image = rep_image()
+    manifest = image.manifest_obj()
+    manifest["config"]["size"] += 1
+    image.manifest_extra = {"config": manifest["config"]}
+    refused_for(filt(image.archive(), image.id), "identity", "blobs present")
+
+
+def test_representative_config_bytes_changed_under_its_name_are_refused(filt):
+    image = rep_image()
+    config = image.config()
+    tampered = config.replace(b'"User":"pwuser"', b'"User":"root\\u0000"', 1)
+    assert tampered != config
+    members = body(image)
+    name = ("blobs/sha256/" + digest(config)[7:]).encode()
+    i = next(i for i, m in enumerate(members) if m[: len(name)] == name)
+    members[i] = member(name.decode(), tampered)
+    refused_for(filt(b"".join(members) + EOA, image.id), "digest", "does not match its digest")
+
+
+def test_representative_config_digest_as_expected_id_is_refused(filt):
+    # As for the DV1 shape: the blob named as the ID is read as a manifest, the real
+    # manifest as a config, and neither fits its schema.
+    image = rep_image()
+    refused(filt(image.archive(), digest(image.config())), "schema")
+
+
+def test_representative_docker_manifest_must_mirror_the_manifest(filt):
+    image = rep_image()
+    entry = json.loads(image.docker_manifest())[0]
+    entry["Layers"] = entry["Layers"][::-1]
+    members = body(image)
+    members[-2] = member("manifest.json", dumps([entry]), mode=0o644)
+    refused_for(filt(b"".join(members) + EOA, image.id), "schema", "Layers differ")
+
+
+# Existing name refusals still hold on the representative shape.
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"index_entry_extra": {"annotations": {"io.containerd.image.name": NAME}}},
+        {"index_entry_extra": {"annotations": {"org.opencontainers.image.ref.name": "local"}}},
+        {"index_extra": {"annotations": {"org.opencontainers.image.ref.name": "local"}}},
+        {"manifest_extra": {"annotations": {"io.containerd.image.name": NAME}}},
+        {"repo_tags": ["brandsentinel-sandbox:local"]},
+    ],
+    ids=["index-containerd-name", "index-ref-name", "index-top", "manifest", "repotags"],
+)
+def test_name_routes_are_still_refused_on_the_representative_shape(filt, change):
+    image = rep_image(**change)
+    refused(filt(image.archive(), image.id), "schema")
+
+
+@pytest.mark.parametrize("key", ["io.containerd.image.name", "org.opencontainers.image.ref.name"])
+def test_name_key_label_is_still_refused_on_the_representative_shape(filt, key):
+    config = rep_config()
+    config["config"]["Labels"][key] = NAME
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", "is a name key")
+
+
+def test_representative_refusal_at_the_media_type_kills_the_load(filt):
+    media_types = list(REP_MEDIA_TYPES)
+    media_types[5] = "application/vnd.oci.image.layer.v1.tar+zstd"
+    image = rep_image(media_types=media_types)
+    run = filt(image.archive(), image.id)
+    refused_for(run, "schema", "manifest layer mediaType")
+    assert run.report["load_exit"] == -signal.SIGKILL
+
+
+# Review additions (2026-11-27): parser differentials and the typed tables.
+
+
+def test_every_allowed_key_of_a_typed_object_has_exactly_one_type():
+    # A key added to SCHEMA without a type would fail as an internal error, not a refusal.
+    f = filter_module()
+    for kind, types in f.TYPES.items():
+        required, optional = f.SCHEMA[kind]
+        assert set(types) == required | optional, kind
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["Wor\u212aingDir", "U\u017fer", "Label\u017f", "created_by\u212a"],
+    ids=["kelvin-k", "long-s-User", "long-s-Labels", "kelvin-created_by"],
+)
+def test_unicode_case_fold_spelling_of_an_allowed_key_is_refused(filt, key):
+    # Go's encoding/json folds these onto the allowed keys; the filter matches exact keys only.
+    config = rep_config()
+    target = config["history"][16] if key.startswith("created_by") else config["config"]
+    target[key] = "/"
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", "unknown keys")
+
+
+def test_case_variant_pair_of_an_allowed_key_is_refused(filt):
+    # Go would match "user" onto User too, last one winning.
+    config = rep_config()
+    config["config"]["user"] = "root"
+    image = rep_image(config)
+    refused_for(filt(image.archive(), image.id), "schema", "unknown keys ['user']")
+
+
+def test_escaped_duplicate_of_an_allowed_key_is_refused(filt):
+    raw = rep_bytes("config.json")
+    old = b'"User":"pwuser"'
+    assert old in raw
+    image = rep_image(raw_config=raw.replace(old, old + b',"\\u0055ser":"root"', 1))
+    refused_for(filt(image.archive(), image.id), "schema", "duplicate JSON key")
+
+
+@pytest.mark.parametrize(
+    "where", [b'"User":"pwuser"', b'"WorkingDir":"/tmp"', b'"Cmd":["/bin/bash"]']
+)
+def test_invalid_utf8_in_a_new_field_is_refused(filt, where):
+    raw = rep_bytes("config.json")
+    assert where in raw
+    bad = where[:-2] + b"\xff" + where[-2:]
+    image = rep_image(raw_config=raw.replace(where, bad, 1))
+    refused_for(filt(image.archive(), image.id), "schema", "not valid JSON")
+
+
+def test_duplicate_media_type_key_with_two_approved_values_is_refused(filt):
+    image = rep_image()
+    old = f'"mediaType": "{DOCKER_LAYER_MT}"'.encode()
+    manifest = image.manifest()
+    assert manifest.count(old) == 1
+    image.raw_manifest = manifest.replace(old, f'"mediaType": "{LAYER_MT}", '.encode() + old)
+    refused_for(filt(image.archive(), image.id), "schema", "duplicate JSON key")
+
+
+def test_docker_typed_layer_that_is_not_gzip_is_refused(filt):
+    image = Image(layers=[b"\x00not gzip"], media_types=[DOCKER_LAYER_MT])
+    refused_for(filt(image.archive(), image.id), "content", "neither JSON nor a gzip layer")
+
+
+def test_docker_typed_layer_whose_sha256_differs_from_its_name_is_refused(filt):
+    layer = gz_layer(b"docker-typed")
+    image = Image(layers=[gz_layer(b"one"), layer], media_types=[LAYER_MT, DOCKER_LAYER_MT])
+    members = body(image)
+    name = ("blobs/sha256/" + digest(layer)[7:]).encode()
+    i = next(i for i, m in enumerate(members) if m[: len(name)] == name)
+    tampered = bytearray(layer)
+    tampered[-1] ^= 0xFF
+    members[i] = member(name.decode(), bytes(tampered))
+    refused_for(filt(b"".join(members) + EOA, image.id), "digest", "does not match its digest")

@@ -4,13 +4,13 @@ These are the accepted limits of `scripts/service-account/stream_filter.py`, the
 
 **Status: development-tested offline only. Nothing calls the filter yet.**
 - `load-image.sh` still runs `docker load` directly. Wiring the filter into it is later U13 work.
-- No real daemon has received a filtered stream. The filter's acceptance condition needs U13's real-daemon acceptance test and U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
+- The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version has not been run against a real daemon. The filter's acceptance condition needs U13's integrated real-daemon acceptance test on U13's final head and U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
 - Approval records, activation (G5), the image lock, rollback and Compose are not part of this step.
 
 ## What the filter does
 
 - **Input and output.** It reads a `docker save <ID>` archive on stdin. It is the only writer to its child, `<docker> --host <host> load`, which it starts itself. Both the executable and the socket are absolute and named on the command line. The filter never looks `docker` up on `PATH` and passes the child no `DOCKER_*` variable. With `--dry-run` (U3), it validates the stream and starts no child at all.
-- **The accepted archive** is the layout that U15 recorded for `docker save <ID>` on the containerd image store (DV1, DV8). Ten real archives from U15 are accepted:
+- **The accepted archive** is the layout that U15 recorded for `docker save <ID>` on the containerd image store (DV1, DV8), with the metadata shapes of the representative sandbox-image build added by the owner on 2026-11-27 (see "Schema reconciliation"). Ten real archives from U15 are accepted:
   - ustar headers exactly as Go's `archive/tar` writes them: plain octal fields, a `%06o\0 ` checksum, no prefix, link or owner names;
   - the directories `blobs/` and `blobs/sha256/`, then the blobs, then `index.json`, `manifest.json` and `oci-layout`, in that order;
   - two zero blocks, then the end of the input.
@@ -23,6 +23,8 @@ These are the accepted limits of `scripts/service-account/stream_filter.py`, the
   - non-empty `RepoTags`, and a `repositories` member;
   - a nested index or a second manifest;
   - a configuration label whose key is a name annotation key;
+  - a value of the wrong type in the configuration's `config` object or a history entry. Each allowed key has exactly one type: `Cmd` and `Env` are lists of strings, `User`, `WorkingDir`, `created`, `comment` and `created_by` are strings, `empty_layer` is a boolean, and `Labels` maps strings to strings;
+  - a layer media type other than exactly `application/vnd.oci.image.layer.v1.tar+gzip` or `application/vnd.docker.image.rootfs.diff.tar.gzip`. The configuration, manifest and index media types are unchanged, one value each;
   - duplicate JSON keys, non-standard constants, a byte-order mark, lone surrogates, and nesting too deep to parse;
   - size caps: a JSON blob over 1 MiB, the metadata members, 4096 members, 16 GiB of input.
 - **Identity.** The expected ID is the digest of the single manifest that `index.json` names (U15 constraint 1). The blobs present must be exactly that manifest, its configuration and its layers, at the declared sizes. `manifest.json` must mirror them. Every blob's sha256 must equal its name.
@@ -46,6 +48,31 @@ These are the accepted limits of `scripts/service-account/stream_filter.py`, the
 
   These results are recorded outside the repository.
 
+## Schema reconciliation (2026-11-27)
+
+A representative build of the sandbox image (the accepted filter commit, the actual Dockerfile, the legacy builder and the containerd image store) was characterized offline. The filter refused it in a dry run, first on its history entries. The characterization also found configuration keys and a layer media type the filter did not allow. Its exact metadata members were preserved. The owner then approved exactly these additions, and nothing else:
+- in the configuration's `config` object: `Cmd` and `Env` (lists of strings), `User` and `WorkingDir` (strings), beside `Labels`;
+- in history entries: `created_by` (string) and `empty_layer` (boolean), beside `created` and `comment`;
+- as a layer media type: `application/vnd.docker.image.rootfs.diff.tar.gzip`, beside the OCI gzip type. The legacy builder writes its `COPY dir:` layer with the Docker type, so a manifest mixes both.
+
+What did not change: every name refusal, the identity binding (manifest digest, config and layer descriptors, `diff_ids` count, `manifest.json` mirror), the size caps, member structure, withholding, and the kill on refusal. No new value is read as a name: DV8 found that only `index.json` descriptor annotations name an image. Name-like text in the new fields (an `Env` entry such as `io.containerd.image.name=...`, a `created_by` with a `LABEL` instruction) is accepted as plain text; whether a real daemon ignores it is a case in U13's real-daemon gate.
+
+The filter does not check that the history entries without `empty_layer` match the layers in number. History is display metadata and is not a name route; no evidence or security reason supports the extra refusal.
+
+**Tests.** `tests/unit/fixtures/g1_representative/` holds the build's configuration, manifest, `index.json` and `manifest.json`, byte for byte (each sha256 is checked). The archive itself was deleted under the authorized teardown, so the archive tests pair the verbatim configuration with seven small synthetic layers, in the build's media-type order. Each refusal test changes one thing from that accepted archive and checks the refusal's detail, so an earlier refusal cannot stand in for the control under test.
+
+On 2026-11-27, under CPython 3.12.14, `uv run pytest tests/unit/test_stream_filter.py -q -p no:cacheprovider` ran:
+- against the previous filter (commit `87fcba5`): 119 failed, 227 passed. All 28 positive representative tests failed; so did refusal tests whose control an earlier refusal had masked;
+- against this change: 346 passed, 0 failed, 0 skipped.
+
+The offline suite (`-m "not docker and not lab and not models"`) ran 3601 passed, with 1 skipped (the existing tesseract skip) and 119 deselected.
+
+**Review (2026-11-27).** A full-depth review (correctness, security, adversarial, testing, maintainability, standards) found no defect in the filter change. The review probed Go's case-insensitive and Unicode-folding key matching, escaped and duplicate keys, invalid UTF-8, type confusion such as a boolean against an integer, and media-type variants. Every case was refused or decoded identically by both parsers. Tests added from the review:
+- the allowed keys and their types must stay one table;
+- fold spellings, case-variant pairs, escaped duplicates and invalid UTF-8;
+- a duplicate `mediaType` key holding two approved values;
+- a Docker-typed layer that is not gzip, or whose digest differs.
+
 ## Review (2026-11-25)
 
 A full-depth review (correctness, security, adversarial, reliability, testing, maintainability, standards) found no tar or JSON parser differential that reaches a name. It found these defects, all fixed with regression tests shown failing first:
@@ -58,10 +85,10 @@ A full-depth review (correctness, security, adversarial, reliability, testing, m
 
 ## Residual limits
 
-- **The release image is not in the evidence.** DV1 and DV8 recorded only single-layer `FROM scratch` images. Their configuration has `created`, `architecture`, `os`, `rootfs`, `history` (`created`, `comment`) and `config.Labels`.
-  - The sandbox image's configuration also has `User`, `Env`, `Cmd` and `WorkingDir`, and history entries with `created_by` and `empty_layer`. M8's inspect output shows this.
-  - The filter therefore **refuses the release stream today**: it fails closed. Widening the configuration schema needs the release stream's own DV8 record (U3) or an owner-reviewed probe, and an owner decision. The implementer may not add keys.
-  - The same holds for any layer media type other than `tar+gzip`, any other member order, and any other header encoding.
+- **The release image is not in the evidence.** The schema now matches one representative build, not the release stream. U3 must still dry-run the filter on the release stream, and the release build may differ:
+  - another builder (BuildKit) writes other shapes, for example attestation manifests in `index.json`. Those are refused, so the filter fails closed;
+  - any other configuration key, layer media type, member order or header encoding is refused. Widening needs a recorded shape and an owner decision; the implementer may not add keys.
+- **Accepting the archive is not trusting the image.** The filter decides only whether a load can name an image. The new fields include the container's command, environment and user, which the filter does not judge. Whether the image may run is for the G5 verification and U14's runtime enforcement.
 - **Parser differential.** The filter's view of the stream (its own ustar parser and Python's `json`) and the daemon's (Go) could still differ on input this step did not foresee. The structural refusals narrow this:
   - exact ustar encoding; no PAX or GNU extensions; no prefix;
   - name bytes after the terminator refused;

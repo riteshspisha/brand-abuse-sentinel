@@ -105,9 +105,10 @@ integration commit (622 passed, 0 skipped). It is not promoted: release acceptan
 (G8) take their own evidence. Compose starts by ID (U13) have not started.
 
 U13's first step, the G1 stream filter (`scripts/service-account/stream_filter.py`), is
-development-tested offline only: nothing calls it yet, no real daemon has received a
-filtered stream, and it refuses the release image's configuration until that shape is
-recorded ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
+development-tested, and nothing calls it yet. Its previous version passed a test against a
+scratch developer daemon; the current one, which also admits a representative sandbox-image
+build's metadata, is tested offline only
+([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
 It remains a proposed control.
 
 Until all of them ship, the
