@@ -33,11 +33,14 @@ public file in the repository. In outline:
 3. **Start the account's daemon.** Run
    [`setup-rootless.sh`](../../scripts/service-account/setup-rootless.sh) as the account,
    inside its user manager.
-4. **Load the image.** Stream it into the account's daemon and verify its id
-   ([`load-image.sh`](../../scripts/service-account/load-image.sh)). There is no
-   temporary copy, and enough free space is required. Loading is not transactional: a
-   rejected image stays loaded and tagged, an open promotion gate (see the
-   [service-account runbook](../runbooks/service-account.md), step 6).
+4. **Load the image.** Stream it into the account's daemon tag-free through the G1
+   stream filter ([`load-image.sh`](../../scripts/service-account/load-image.sh)), verify
+   it by ID, have root approve that ID, and activate it by ID
+   ([`image_gate.py`](../../scripts/service-account/image_gate.py); see the
+   [service-account runbook](../runbooks/service-account.md), step 6). There is no
+   temporary copy, and enough free space is required. This sequence is in the
+   repository and not yet installed or accepted on a real daemon: the installed M8
+   loader still loads and tags before it verifies.
 5. **Validate under the account.** [`validate.sh`](../../scripts/service-account/validate.sh)
    checks the account properties, runs `sandbox check --strict` with no warnings, then runs
    the `security or docker` suites. Any skip counts as a failure.

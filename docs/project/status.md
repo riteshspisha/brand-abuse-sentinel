@@ -109,7 +109,11 @@ development-tested, and nothing calls it yet. Its previous version passed a test
 scratch developer daemon; the current one, which also admits a representative sandbox-image
 build's metadata, is tested offline only
 ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
-It remains a proposed control.
+It remains a proposed control. U13's second step, staging through the filter, approval and
+activation by image ID (`scripts/service-account/image_gate.py`, `load-image.sh`), is
+development-tested offline only with a stubbed Docker; it is not installed, and Compose
+still starts the proxies by tag
+([residual findings](../residual-review-findings/feat-b7-image-gate.md)).
 
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are

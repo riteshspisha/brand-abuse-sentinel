@@ -1454,9 +1454,14 @@ def rep_image(
 
 
 def filter_module():
-    spec = importlib.util.spec_from_file_location("g1_stream_filter", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Never leave bytecode beside the script: the service account runs it under -B.
+    sys.dont_write_bytecode, saved = True, sys.dont_write_bytecode
+    try:
+        spec = importlib.util.spec_from_file_location("g1_stream_filter", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = saved
     return module
 
 

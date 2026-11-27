@@ -3,9 +3,9 @@
 These are the accepted limits of `scripts/service-account/stream_filter.py`, the first step of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("The G1 stream filter", KTD12, invariant I-IMG).
 
 **Status: development-tested offline only. Nothing calls the filter yet.**
-- `load-image.sh` still runs `docker load` directly. Wiring the filter into it is later U13 work.
+- `load-image.sh` now stages only through the filter (B7 U13b, offline-tested and not installed; see [its residual findings](feat-b7-image-gate.md)). The installed M8 loader still runs `docker load` directly.
 - The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version has not been run against a real daemon. The filter's acceptance condition needs U13's integrated real-daemon acceptance test on U13's final head and U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
-- Approval records, activation (G5), the image lock, rollback and Compose are not part of this step.
+- Approval records, activation (G5), the image lock and rollback are U13b's; Compose is U13c's.
 
 ## What the filter does
 

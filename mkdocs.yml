@@ -145,3 +145,4 @@ nav:
           - B7 runtime image identity: residual-review-findings/feat-b7-image-runtime-enforcement.md
           - B7 lab-mode refusal before DNS: residual-review-findings/fix-b7-lab-mode-dns-before-policy.md
           - B7 G1 stream filter: residual-review-findings/feat-b7-g1-stream-filter.md
+          - B7 U13b image staging and activation: residual-review-findings/feat-b7-image-gate.md

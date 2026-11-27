@@ -24,7 +24,7 @@ account checks pass cleanly, whatever host they run on.
 | M4 | At most one untrusted container on `bs_sandbox` | Runner network lease: exclusive `flock` per network in `$XDG_RUNTIME_DIR/brandsentinel/` across all processes and instances of the account (released by the kernel if a process dies); before create, any member other than the egress proxy (another job, an orphan, a manual container) refuses the run; after start, the job is killed if another untrusted container is attached. Preflight `single_untrusted_container` | `tests/security/test_network_lease.py`; `test_sp1_isolation.py` (manual and orphaned containers on the real network) |
 | M5 | Media workers have no network | `SandboxSpec(network="none")` takes no lease and joins nothing | `test_sp1_isolation.py::test_media_style_jobs_have_no_network_at_all` |
 | M6 | Hostile-content gate: sandbox stages run only when the account checks pass cleanly (no failure, no override); lab mode is exempt (synthetic content) | `_prepare_sandbox` (`dedicated_account`) | `tests/security/test_preflight.py` |
-| M7 | Image identity and provenance | Image built from the installed commit. At build time the image's package, bytecode, metadata and dependency set are checked against the release wheel, the source and the lock. After streaming it to the account, its ID is checked against the build record and its package against the installation. Loading is not transactional: a rejected image stays loaded and tagged (open promotion gate, step 6). B7 U14 (in the repository, not promoted): the runtime preflight resolves `sandbox.image` once and the runner creates every container by that ID; under the account it also requires the root-owned approval record to name that ID and the proxy container to run it. Compose still starts the proxies by tag until U13 | `scripts/service-account/image_manifest.py`, `load-image.sh`, `src/brandsentinel/sandbox/preflight.py` |
+| M7 | Image identity and provenance | Image built from the installed commit. At build time the image's package, bytecode, metadata and dependency set are checked against the release wheel, the source and the lock. After streaming it to the account, its ID is checked against the build record and its package against the installation. The installed M8 loader is not transactional: a rejected image stays loaded and tagged (open promotion gate, step 6). B7 U13b (in the repository, not promoted) stages the image tag-free through the G1 filter and activates it by ID only after root's approval. B7 U14 (in the repository, not promoted): the runtime preflight resolves `sandbox.image` once and the runner creates every container by that ID; under the account it also requires the root-owned approval record to name that ID and the proxy container to run it. Compose still starts the proxies by tag until U13c | `scripts/service-account/image_manifest.py`, `load-image.sh`, `src/brandsentinel/sandbox/preflight.py` |
 
 ### Defense in depth (not the boundary)
 
@@ -250,34 +250,52 @@ repeating steps 4-9.
    subordinate ranges, delegated controllers, root-owned read-only install, and
    finally `rootless daemon: Docker 29.9.0, cgroup v2 (systemd) ...`.
 
-6. Stream the image to the account and verify it:
+6. Stage, verify, approve and activate the image, each by its ID (B7 U13b; in the
+   repository, not installed in production: the installed M8 loader still loads and
+   tags in one step).
 
    ```sh
-   $ docker --host unix://$XDG_RUNTIME_DIR/docker.sock save brandsentinel-sandbox:local | \
+   $ docker --host unix://$XDG_RUNTIME_DIR/docker.sock save <image_id from step 1> | \
    #   as-account /opt/brandsentinel/src/scripts/service-account/load-image.sh <image_id from step 1>
+   # as-account /opt/brandsentinel/venv/bin/python -I -B \
+       /opt/brandsentinel/src/scripts/service-account/image_gate.py verify \
+       --host unix:///run/user/<uid>/docker.sock --expect-id <image_id> --report <new file>
+   # /opt/brandsentinel/venv/bin/python -I -B \
+       /opt/brandsentinel/src/scripts/service-account/image_gate.py approve \
+       --id <image_id> --g5a-report <that file>                       # root, G5b
+   # as-account /opt/brandsentinel/venv/bin/python -I -B \
+       /opt/brandsentinel/src/scripts/service-account/image_gate.py activate \
+       --host unix:///run/user/<uid>/docker.sock --id <image_id>       # G5c
    ```
 
-   (One pipeline: the left side as the developer, the right side with sudo.)
-   Expect the free space before and after, `Loaded image:
-   brandsentinel-sandbox:local`, and the manifest with `"id_matches": true` and
-   `"verdict": "ok"`. This check (`--profile load`) compares the image's package with
-   the installed source and package. It does not re-derive the dependency set, which
-   step 1 checked and the image ID binds. The image ID given to `load-image.sh` must
-   be taken from the sealed, approved build record of step 1; the script cannot tell
-   where it came from.
+   (The first pipeline: the left side as the developer, the right side with sudo.
+   Save by ID: a tag in the stream is refused.) The image ID must be taken from the
+   sealed, approved build record of step 1; no step can tell where it came from.
+   - **Stage (G1).** `load-image.sh` streams through the G1 stream filter, which owns
+     `docker load` and refuses any archive that could name an image. The image arrives
+     unnamed, so nothing can run it yet. It then checks that the image is present by
+     its ID, gained no name, and that `:local` did not move.
+   - **Verify (G5a).** The load profile of `image_manifest.py`, by ID, against the
+     installed tree. Expect `"id_matches": true` and `"verdict": "ok"`. It compares the
+     image's package with the installed source and package; it does not re-derive the
+     dependency set, which step 1 checked and the image ID binds. The report is saved
+     to a new file.
+   - **Approve (G5b, root).** Writes the approval record
+     `/etc/brandsentinel/image-approval.yaml` (temporary file, flush, rename, as for the
+     anchor) only for an ID whose saved report is a passing load-profile result for that
+     ID. Running it is the owner's approval, recorded in the sealed promotion evidence.
+     `/etc/brandsentinel` must already exist (step 7 creates it).
+   - **Activate (G5c).** Only for the ID the record names. The image `:local` named
+     before is kept under `brandsentinel-sandbox:held-<its 64 hex digits>`, then `:local`
+     is tagged by the ID and both are re-read. Re-running it changes nothing.
 
-   `load-image.sh` refuses a malformed ID before loading. It also refuses a stream that
-   loaded any image other than the expected one, and then checks that image by its ID,
-   whatever tag it carries.
-
-   **Open gates (U3/U4).** Loading is not transactional: `docker load` applies the
-   stream's tags *before* the check, and verifying by ID does not change that. This
-   first-installation command streams `:local`, so a failed check (exit 1 or 2) leaves
-   `:local` naming the rejected image. The script warns about it, but sandbox preflight
-   checks only that the tag exists. **Promotion blocker:** a failure must not expose an
-   unapproved image to sandbox execution. For a B7 promotion, stream under a release
-   tag (plan G1) and retag `:local` only after a pass (G5). The final loading strategy
-   is reconciled in U3/U4.
+   Staging, approval, restore and activation take the image lock
+   (`/run/user/<uid>/brandsentinel/image.lock`, created by the account; `image_gate.py
+   init-lock` recreates it after a reboot), so they never interleave. Verification works
+   by ID and changes nothing eligible, so it takes none. Each prints one JSON line; exit
+   0 pass, 3 refused (nothing eligible changed), 4 Docker or the filter failed, 5
+   interrupted, 7 the lock was not obtained in time. Until U13c, Compose still starts
+   the proxies by tag; U14 refuses sandbox stages while `:local` and the record differ.
 
    Also open for the real image:
    - startup hooks outside the environment (system site-packages, the standard library,
@@ -367,8 +385,16 @@ the host, keep the anchor: it is what classifies that store as production.
 `userdel --remove` cannot always delete image layers owned by subordinate UIDs;
 the `rm` after it removes what remains. Partial rollback:
 
-- image only: `docker image rm brandsentinel-sandbox:local` in the account's
-  daemon (via `as-account docker image rm ...`), then
+- image only, back to M8 (B7 U13b, not installed in production): root runs
+  `image_gate.py restore --id <M8 ID>`, then the account runs `image_gate.py activate
+  --id <M8 ID>`. Both take only an ID, never a tag; activation needs the record to name
+  it, and restore writes only the ID of the rollback binding
+  `/etc/brandsentinel/image-rollback.yaml` (the record's exact two-line format, root's,
+  0644, write-then-rename as for the anchor), which root writes from the sealed M8
+  promotion record before the first activation of a new image. Without it, restore
+  writes nothing;
+- image only, removing it: `docker image rm brandsentinel-sandbox:local` in the
+  account's daemon (via `as-account docker image rm ...`), then
   `docker image prune --force` there;
 - reinstall only: `rm -rf --one-file-system /opt/brandsentinel` and repeat step 4.
 
