@@ -1224,7 +1224,9 @@ def _signal_right_after_spawn(monkeypatch, module, started: list, ready: Path | 
         started.append(child.pid)
         if ready is not None:  # the child's own handlers exist (it can clean up)
             wait_for(ready.exists)
-        os.kill(os.getpid(), signal.SIGTERM)
+        # To this (the main) thread: a process-directed signal could be taken by another
+        # thread of the test process, which holds nothing.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         return child
 
     monkeypatch.setattr(module.subprocess, "Popen", popen)
@@ -1282,15 +1284,18 @@ def test_a_second_signal_during_the_verifier_grace_cannot_cut_its_cleanup(
         "time.sleep(30)\n"
     )
     json.loads(g5a_report(env.tmp).read_text())
-    # From another process: a thread of this one would receive the signal itself (the
-    # mask is per thread; the tools are single-threaded programs).
-    sender = subprocess.Popen(["/bin/sh", "-c", f"sleep 2; kill -TERM {os.getpid()}"])  # noqa: S603
+    # Directed at the main thread, as the tools are single-threaded programs: a signal sent
+    # to the process could be taken by another thread of the test process (masks are per
+    # thread), which would test nothing.
+    main = threading.main_thread().ident
+    sender = threading.Timer(2.0, signal.pthread_kill, (main, signal.SIGTERM))
+    sender.start()
     try:
         argv = ["verify", "--host", "unix:///run/x.sock", "--expect-id", B7]
         out = str(env.tmp / "out.json")
         code = env.gate.main([*argv, "--report", out, "--prefix", str(prefix)])
     finally:
-        sender.wait(timeout=10)
+        sender.join(10)
     assert done.exists(), "the verifier's cleanup was cut short"
     assert code in (env.gate.EXIT_FAILED, env.gate.EXIT_INTERRUPTED)
 
