@@ -68,6 +68,10 @@ A full-depth review (correctness, security, adversarial, reliability, testing, m
 
 Not changed (recorded): U14's preflight comparison (above), the U13b runner's thread-scoped parent-death signal for library callers (the tools are single-threaded programs), and `--docker` being the caller's choice (accident-control model).
 
+## Acceptance correction (2026-11-28)
+
+The independent acceptance review found that `run_compose` bound the Compose child while signals were held but entered the cleanup's `try` only after the mask was restored, so a signal pending since the spawn was delivered in between: Compose was then neither killed nor reaped, and containment ran while it still worked. Reproduced deterministically (a signal raised while held, delivered on restore): Compose survived. The same boundary existed in `image_gate.py verify`, where the verifier then missed its SIGTERM-first stop. Both now bind the child inside the protected `try`, so the restore delivers into the cleanup. Library callers are unaffected (nothing is held when not a program). Shown failing on `c8ce565` (2 failed), passing after.
+
 ## Evidence
 
 `tests/unit/test_compose_gate.py` uses a stub `docker` that keeps images, tags, containers and their Compose labels in a state file and records each call's argv, environment, PID and whether the image lock was held. The runtime directory, the record chain, the anchor and the project directory live under each test's temporary directory; subprocess tests run the tools through a runner that applies the same paths. `validate.sh` is run with a stub prefix and a stub `docker` first on `PATH`.

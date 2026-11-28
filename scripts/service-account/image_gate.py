@@ -460,20 +460,26 @@ def cmd_verify(a, report: dict) -> None:
     except OSError as exc:
         raise Refused("report_path", f"--report must be a new file: {type(exc).__name__}") from None
     try:
+        child = None
         try:
-            child = subprocess.Popen(  # noqa: S603 - fixed argv
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=dict(CHILD_ENV),
-                preexec_fn=common.die_with_parent(),
-            )
-        except OSError as exc:
-            raise Failed("verifier_unavailable", type(exc).__name__) from None
-        try:
+            # Bound while signals are held; a signal pending since the spawn is delivered
+            # when the mask is restored, inside the try whose cleanup stops the verifier.
+            with common.signals_held():
+                try:
+                    child = subprocess.Popen(  # noqa: S603 - fixed argv
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        env=dict(CHILD_ENV),
+                        preexec_fn=common.die_with_parent(),
+                    )
+                except OSError as exc:
+                    raise Failed("verifier_unavailable", type(exc).__name__) from None
             stdout, _ = child.communicate(timeout=VERIFY_TIMEOUT)
         except BaseException as exc:
+            if child is None:
+                raise
             # Stop it the way it cleans up (SIGTERM removes its measurement container),
             # and only then kill it.
             child.terminate()

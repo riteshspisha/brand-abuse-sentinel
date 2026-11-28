@@ -282,24 +282,29 @@ def run_compose(argv: list[str], env: dict, report: dict) -> int:
     with signals held, so a signal cannot leave it unrecorded. On any exception (a
     signal, the timeout) the group is killed and reaped before the exception goes on: a
     request already sent may still complete in the daemon, which containment then sees."""
-    with common.signals_held():
-        try:
-            child = subprocess.Popen(  # noqa: S603 - argv built here, absolute executable
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-                process_group=0,
-                preexec_fn=common.die_with_parent(),
-            )
-        except OSError as exc:
-            raise Failed("compose_unavailable", type(exc).__name__) from None
+    child = None
     try:
+        # The child is bound while signals are held, and the cleanup below already covers
+        # it when the mask is restored: a signal pending since the spawn is delivered
+        # there, inside this try, never between the spawn and the cleanup.
+        with common.signals_held():
+            try:
+                child = subprocess.Popen(  # noqa: S603 - argv built here, absolute executable
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                    process_group=0,
+                    preexec_fn=common.die_with_parent(),
+                )
+            except OSError as exc:
+                raise Failed("compose_unavailable", type(exc).__name__) from None
         out, err = child.communicate(timeout=COMPOSE_TIMEOUT)
     except BaseException as exc:
-        with common.signals_held():
-            _kill_group(child)
+        if child is not None:
+            with common.signals_held():
+                _kill_group(child)
         if isinstance(exc, subprocess.TimeoutExpired):
             raise Failed("compose_timeout", "Compose did not finish; it was killed") from None
         raise

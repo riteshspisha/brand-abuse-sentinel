@@ -1193,3 +1193,68 @@ def test_a_real_and_effective_uid_mismatch_is_refused(env, capsys, monkeypatch):
 
 def test_help_exits_cleanly(env):
     assert env.wrapper.main(["--help"]) == 0
+
+
+# --- lifecycle: a signal pending when the spawn's signal mask is restored (2026-11-28) -----
+
+
+@pytest.fixture
+def as_program(env, monkeypatch):
+    """The wrapper as a program in this process: handlers installed, signals held where
+    the tool holds them. Restores the handlers and the mask afterwards."""
+    common = env.wrapper.common
+    handlers = {s: signal.getsignal(s) for s in common.SIGNALS}
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    monkeypatch.setitem(common.program, "active", True)
+    for s in common.SIGNALS:
+        signal.signal(s, common.on_signal)
+    yield common
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    for s, h in handlers.items():
+        signal.signal(s, h)
+
+
+def _signal_right_after_spawn(monkeypatch, module, started: list, ready: Path | None = None):
+    """Popen succeeds, then SIGTERM is raised while signals are still held: it is
+    delivered exactly when the spawn's signal mask is restored."""
+    real = subprocess.Popen
+
+    def popen(*a, **k):
+        child = real(*a, **k)
+        started.append(child.pid)
+        if ready is not None:  # the child's own handlers exist (it can clean up)
+            wait_for(ready.exists)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return child
+
+    monkeypatch.setattr(module.subprocess, "Popen", popen)
+
+
+def test_a_signal_on_leaving_the_spawn_still_kills_and_reaps_compose(env, as_program, monkeypatch):
+    started: list = []
+    _signal_right_after_spawn(monkeypatch, env.wrapper, started)
+    argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with pytest.raises(as_program.Interrupted):
+        env.wrapper.run_compose(argv, {"PATH": "/usr/bin:/bin"}, {})
+    [pid] = started
+    assert not alive(pid), "Compose survived the interruption, outside the cleanup"
+
+
+def test_a_signal_on_leaving_the_verifier_spawn_still_stops_the_verifier(
+    env, as_program, monkeypatch
+):
+    # The same boundary in image_gate verify: the verifier must still get SIGTERM first
+    # (so it can remove its measurement container), never be left running.
+    from tests.unit.test_image_gate import g5a_report, recording_verifier
+
+    started: list = []
+    _signal_right_after_spawn(monkeypatch, env.gate, started, ready=env.tmp / "verifier.json")
+    good = json.loads(g5a_report(env.tmp).read_text())
+    prefix = recording_verifier(env.tmp, good, 0, sleep=30)
+    report_path = env.tmp / "g5a-out.json"
+    code = env.gate.main(["verify", "--host", "unix:///run/x.sock", "--expect-id", B7,
+                          "--report", str(report_path), "--prefix", str(prefix)])  # fmt: skip
+    assert code == env.gate.EXIT_INTERRUPTED
+    [pid] = started
+    wait_for(lambda: not alive(pid), timeout=10)
+    assert (env.tmp / "verifier.json.term").exists()  # stopped with SIGTERM first
