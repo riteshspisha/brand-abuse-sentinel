@@ -45,8 +45,13 @@ public file in the repository. In outline:
    checks the account properties, runs `sandbox check --strict` with no warnings, then runs
    the `security or docker` suites. Any skip counts as a failure.
 
-`validate.sh` runs Docker Compose on the account's daemon, including the lab stack. That
-itself is a privileged action needing approval.
+`validate.sh` runs Docker Compose on the account's daemon, including the lab stack, only
+through the Compose wrapper
+([`compose_gate.py`](../../scripts/service-account/compose_gate.py), B7 U13c; in the
+repository, not promoted), which starts the proxies by the approved and activated image
+ID and fails on a failed lab stop. That itself is a privileged action needing approval.
+The sealed kit carries `image_common.py` (shared by `image_gate.py` and the wrapper)
+beside them; its hash belongs in the build record with theirs.
 
 ### Bytecode-write prevention
 

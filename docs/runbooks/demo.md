@@ -39,7 +39,8 @@ while the lookalikes above stay candidates.
 ## M2 - Discovery and durable intake (2026-10-09)
 
 ```bash
-docker compose -f docker/compose.yaml --profile certstream up -d   # certstream-server-go on 127.0.0.1:8080
+BS_SANDBOX_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+    docker compose -f docker/compose.yaml --profile certstream up -d   # certstream-server-go on 127.0.0.1:8080
 uv run brandsentinel sweep isha.in                                 # one dnstwist sweep now
 uv run brandsentinel run --no-dnstwist --duration 150              # live CertStream
 uv run brandsentinel submit https://suspicious.example/donate      # manual submission
@@ -103,8 +104,8 @@ dedicated-account setup is documented but not yet performed):
 
 ```sh
 scripts/build-sandbox-image.sh
-docker compose -f docker/compose.yaml --profile sandbox up -d
-docker compose -f docker/lab.compose.yaml up -d
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack sandbox --config <absolute config> up   # since B7 U13c
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack lab --config <absolute config> up
 brandsentinel -c <dev config> sandbox check     # account warnings, runtime ok, network ok + probe
 uv run pytest -m docker                          # 30 real-container tests
 ```
@@ -121,7 +122,7 @@ uv run pytest -m docker                          # 30 real-container tests
 ## M5: static detection, policy, reports (2026-10-10)
 
 ```sh
-docker compose -f docker/lab.compose.yaml up -d --force-recreate   # see docs/solutions/2026-10-10-*
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack lab --config <absolute config> up --force-recreate   # see docs/solutions/2026-10-10-*
 brandsentinel -c <lab dev config> submit http://donate-luminafoundation.test/ ...   # every lab site
 brandsentinel -c <lab dev config> run --duration 25
 brandsentinel -c <lab dev config> cases list

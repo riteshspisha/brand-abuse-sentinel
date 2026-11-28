@@ -24,7 +24,7 @@ account checks pass cleanly, whatever host they run on.
 | M4 | At most one untrusted container on `bs_sandbox` | Runner network lease: exclusive `flock` per network in `$XDG_RUNTIME_DIR/brandsentinel/` across all processes and instances of the account (released by the kernel if a process dies); before create, any member other than the egress proxy (another job, an orphan, a manual container) refuses the run; after start, the job is killed if another untrusted container is attached. Preflight `single_untrusted_container` | `tests/security/test_network_lease.py`; `test_sp1_isolation.py` (manual and orphaned containers on the real network) |
 | M5 | Media workers have no network | `SandboxSpec(network="none")` takes no lease and joins nothing | `test_sp1_isolation.py::test_media_style_jobs_have_no_network_at_all` |
 | M6 | Hostile-content gate: sandbox stages run only when the account checks pass cleanly (no failure, no override); lab mode is exempt (synthetic content) | `_prepare_sandbox` (`dedicated_account`) | `tests/security/test_preflight.py` |
-| M7 | Image identity and provenance | Image built from the installed commit. At build time the image's package, bytecode, metadata and dependency set are checked against the release wheel, the source and the lock. After streaming it to the account, its ID is checked against the build record and its package against the installation. The installed M8 loader is not transactional: a rejected image stays loaded and tagged (open promotion gate, step 6). B7 U13b (in the repository, not promoted) stages the image tag-free through the G1 filter and activates it by ID only after root's approval. B7 U14 (in the repository, not promoted): the runtime preflight resolves `sandbox.image` once and the runner creates every container by that ID; under the account it also requires the root-owned approval record to name that ID and the proxy container to run it. Compose still starts the proxies by tag until U13c | `scripts/service-account/image_manifest.py`, `load-image.sh`, `src/brandsentinel/sandbox/preflight.py` |
+| M7 | Image identity and provenance | Image built from the installed commit. At build time the image's package, bytecode, metadata and dependency set are checked against the release wheel, the source and the lock. After streaming it to the account, its ID is checked against the build record and its package against the installation. The installed M8 loader is not transactional: a rejected image stays loaded and tagged (open promotion gate, step 6). B7 U13b (in the repository, not promoted) stages the image tag-free through the G1 filter and activates it by ID only after root's approval. B7 U14 (in the repository, not promoted): the runtime preflight resolves `sandbox.image` once and the runner creates every container by that ID; under the account it also requires the root-owned approval record to name that ID and the proxy container to run it. B7 U13c (in the repository, not promoted): Compose starts the proxies only through the wrapper `compose_gate.py`, by the record's ID once it is active, with a post-start check | `scripts/service-account/image_manifest.py`, `load-image.sh`, `src/brandsentinel/sandbox/preflight.py` |
 
 ### Defense in depth (not the boundary)
 
@@ -285,6 +285,16 @@ repeating steps 4-9.
      anchor) only for an ID whose saved report is a passing load-profile result for that
      ID. Running it is the owner's approval, recorded in the sealed promotion evidence.
      `/etc/brandsentinel` must already exist (step 7 creates it).
+     **The report's origin is the operator's to check, not the tool's.** `approve` checks
+     the report's structure and its binding to the ID; a well-formed passing report does
+     not prove that the verifier ran (the account writes it; trusted-operator model).
+     Before approving, the operator confirms against the **sealed G5a evidence** that:
+     the sealed transcript shows `verify` run as the account against the installed tree
+     with `verdict: pass`; the report file is the one sealed, by comparing its sha256
+     with the `report_sha256` that `verify` printed and the sealed manifest; and the ID
+     is the one in the sealed, approved build record. After approving, the operator
+     records that `approve` printed the same hash as `g5a_report_sha256`. Any difference
+     is a STOP.
    - **Activate (G5c).** Only for the ID the record names. The image `:local` named
      before is kept under `brandsentinel-sandbox:held-<its 64 hex digits>`, then `:local`
      is tagged by the ID and both are re-read. Re-running it changes nothing.
@@ -294,8 +304,40 @@ repeating steps 4-9.
    init-lock` recreates it after a reboot), so they never interleave. Verification works
    by ID and changes nothing eligible, so it takes none. Each prints one JSON line; exit
    0 pass, 3 refused (nothing eligible changed), 4 Docker or the filter failed, 5
-   interrupted, 7 the lock was not obtained in time. Until U13c, Compose still starts
-   the proxies by tag; U14 refuses sandbox stages while `:local` and the record differ.
+   interrupted, 7 the lock was not obtained in time. U14 refuses sandbox stages, and the
+   Compose wrapper refuses to start the proxies (`not_activated`), while `:local` and
+   the record differ. A Docker call is never cut short by a signal (the tool finishes it,
+   then stops), and every Docker CLI dies with the tool; a request already sent when the
+   tool is killed may still complete in the daemon, so after a kill re-run the step
+   (activation is idempotent) or re-read `:local` before anything else.
+
+   **Every Compose call goes through the wrapper** (B7 U13c), as the account:
+
+   ```sh
+   # as-account /opt/brandsentinel/venv/bin/python -I -B \
+       /opt/brandsentinel/src/scripts/service-account/compose_gate.py \
+       --host unix:///run/user/<uid>/docker.sock --stack sandbox \
+       --config /opt/brandsentinel/etc/service.yaml up            # or: start, restart
+   # as-account /opt/brandsentinel/venv/bin/python -I -B \
+       /opt/brandsentinel/src/scripts/service-account/compose_gate.py \
+       --host unix:///run/user/<uid>/docker.sock --stack lab stop  # or: down, ps, logs
+   ```
+
+   `egress-proxy`, `lab-proxy` and `lab-sandbox-proxy` take their image from the
+   required variable `BS_SANDBOX_IMAGE`, so a plain `docker compose up` cannot start them.
+   A start (`up`, `start`, `restart`) takes the explicit configuration, and as the
+   account takes the image lock, reads the record, and requires `:local` and
+   `sandbox.image` to resolve to the record's ID; it passes only that ID. `start` and
+   `restart` are refused if an existing proxy container is on another ID (use `up`,
+   which recreates). After Compose returns it re-reads the record and removes any
+   sandbox-image container that runs another ID (the run then fails: containment, after
+   the fact). `stop`, `down`, `ps` and `logs` need no configuration, no record and no
+   lock, so a missing or unsafe record never blocks stopping; they are still refused as
+   root, with a `.env` in `docker/`, or with a missing Compose file. After a new
+   activation, run the wrapped `up` so the proxy is recreated on the new ID: a proxy
+   left running (`restart: unless-stopped` also restarts it with the daemon) keeps its
+   creation-time ID, which U14's proxy check then refuses. Exit codes as above, plus 2
+   for an unsupported action (`create`, `run`, ...).
 
    Also open for the real image:
    - startup hooks outside the environment (system site-packages, the standard library,
@@ -343,9 +385,11 @@ repeating steps 4-9.
 9. Validate SP1 (stop the developer's lab first, restart it after):
 
    ```sh
-   $ docker --host unix://$XDG_RUNTIME_DIR/docker.sock compose -f docker/lab.compose.yaml stop
+   $ uv run python -I -B scripts/service-account/compose_gate.py \
+       --host unix://$XDG_RUNTIME_DIR/docker.sock --stack lab stop
    # as-account /opt/brandsentinel/src/scripts/service-account/validate.sh
-   $ docker --host unix://$XDG_RUNTIME_DIR/docker.sock compose -f docker/lab.compose.yaml start
+   $ uv run python -I -B scripts/service-account/compose_gate.py \
+       --host unix://$XDG_RUNTIME_DIR/docker.sock --stack lab --config <absolute config> start
    ```
 
    Expect only `PASS` lines, `sandbox check --strict` without `WARNING` or
@@ -392,7 +436,12 @@ the `rm` after it removes what remains. Partial rollback:
   `/etc/brandsentinel/image-rollback.yaml` (the record's exact two-line format, root's,
   0644, write-then-rename as for the anchor), which root writes from the sealed M8
   promotion record before the first activation of a new image. Without it, restore
-  writes nothing;
+  writes nothing. In G8's ordered rollback: stop the lab through the wrapper; restore;
+  activate the M8 ID; then recreate the proxy from the **M8 tree's own Compose file**
+  (it names `:local` and knows no wrapper), followed by a check that `bs-egress-proxy`
+  runs the M8 ID (`docker container inspect --format '{{.Image}}' bs-egress-proxy`).
+  That start is the only Compose start allowed outside the wrapper (plan, G8 rollback
+  exception), and only after the restore and the activation of the M8 ID;
 - image only, removing it: `docker image rm brandsentinel-sandbox:local` in the
   account's daemon (via `as-account docker image rm ...`), then
   `docker image prune --force` there;

@@ -93,7 +93,7 @@ def settle(store, stop_after: float = 600) -> None:
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "lab.compose.yaml", "up", "-d")
+    compose(d, "lab", "up")
     for name in ("bs-lab-web", "bs-lab-proxy", LAB_SANDBOX_NET.proxy_container):
         wait_running(d, name)
     yield d

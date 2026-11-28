@@ -1,6 +1,8 @@
 # The controlled lab (U11, KTD13): its own compose project, offline, on the
-# service account's rootless Docker. Start it with
-#   docker compose -f docker/lab.compose.yaml up -d
+# service account's rootless Docker. Start it only through the wrapper (B7 U13c), which
+# passes the sandbox image by ID:
+#   python -I -B scripts/service-account/compose_gate.py --host unix://... \
+#       --stack lab --config <absolute config> up
 #
 # lab-web serves the sites in labsites/ on the internal bs_lab network
 # (172.31.250.0/24, pinned in netguard). lab-proxy is a separate egress-proxy
@@ -35,7 +37,7 @@ services:
         ipv4_address: 172.31.250.10
 
   lab-proxy:
-    image: brandsentinel-sandbox:local
+    image: ${BS_SANDBOX_IMAGE:?start sandbox-image services only through scripts/service-account/compose_gate.py}
     pull_policy: never
     container_name: bs-lab-proxy
     command:
@@ -65,7 +67,7 @@ services:
       bs_lab_edge: {}
 
   lab-sandbox-proxy:
-    image: brandsentinel-sandbox:local
+    image: ${BS_SANDBOX_IMAGE:?start sandbox-image services only through scripts/service-account/compose_gate.py}
     pull_policy: never
     container_name: bs-lab-sandbox-proxy
     command:

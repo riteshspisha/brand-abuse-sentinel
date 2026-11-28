@@ -23,7 +23,10 @@ ID (U14 enforces both at run time). Hence:
   and saves its report. It changes nothing eligible.
 - `approve` (root) writes the record only for an ID with a passing load-profile report
   for that ID. The owner's approval is the act of running it under the owner's recorded
-  decision; this tool cannot tell where an argument came from.
+  decision; this tool cannot tell where an argument came from. The report's checks are
+  structural: a well-formed passing report does not prove that the verifier ran. The
+  operator compares its sha256 (printed by `verify` and `approve`) with the sealed G5a
+  evidence before approving (trusted-operator model, runbook step 6).
 - `restore` (root) writes the record for the rollback to M8 (plan, G5r), with no report,
   and only for the ID of the rollback binding: `image-rollback.yaml` beside the record,
   in the record's exact format and checks, which root writes from the sealed M8
@@ -34,13 +37,14 @@ ID (U14 enforces both at run time). Hence:
   never moves), then re-reads `:local` and the record. A rollback is `restore` followed by
   `activate`.
 
-The image lock serializes these tools and U13c's Compose wrapper: an exclusive `flock` on
-`/run/user/<account UID>/brandsentinel/image.lock`, the same path for both sides (never
-taken from the environment). The account creates it (0600, no symlinks, its own); root
-opens the existing file read-only, without following links, with the anchor account's
-UID, and never creates anything in the account's directory. Waiting is bounded
-(`--lock-timeout`), and a timeout is its own exit code. The record and `:local` are read
-only after the lock is held.
+The image lock serializes these tools and the Compose wrapper (`compose_gate.py`): one
+implementation in `image_common.py`, an exclusive `flock` on
+`/run/user/<account UID>/brandsentinel/image.lock`, the same path for every side (never
+taken from the environment). The account creates it (0600: no group or other bit, no
+symlinks, its own); root opens the existing file read-only, without following links,
+with the anchor account's UID, and never creates anything in the account's directory.
+Waiting is bounded (`--lock-timeout`), and a timeout is its own exit code. The record
+and `:local` are read only after the lock is held.
 
 The record is written as root documents for the anchor: a temporary file in the same
 root-only directory, created exclusively without following links, written, flushed to
@@ -49,7 +53,10 @@ the new one, never part of one (the sentinel line comes last); a crash leaves at
 temporary file, which the next write removes.
 
 Docker is called as `<docker> --host <host> ...` with a fixed environment (no `DOCKER_*`
-variable, no inherited `PATH`). The account controls its own daemon: a manual `docker
+variable, no inherited `PATH`). Each Docker CLI dies with the tool, and as a program the
+tool holds off TERM, INT and HUP while a Docker call runs, so a tag either finished
+before the signal is handled or was never sent; a request already sent when the tool is
+killed may still complete in the daemon. The account controls its own daemon: a manual `docker
 load`, `tag` or `run` outside these tools bypasses them (an accident control, AGENTS.md
 section 3). The tools never prune, remove or untag an image.
 
@@ -62,76 +69,62 @@ the verifier) dies with it.
 
 import argparse
 import contextlib
-import fcntl
+import hashlib
+import importlib.util
 import json
 import os
-import re
-import signal
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-EXIT_PASS, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_ERROR = 0, 2, 3, 4, 5, 6
-EXIT_LOCK_TIMEOUT = 7
-
-IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
-LOCAL_TAG = "brandsentinel-sandbox:local"
-HOLD_PREFIX = "brandsentinel-sandbox:held-"
-CHILD_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-DOCKER = "/usr/bin/docker"
-PREFIX = Path("/opt/brandsentinel")
 HERE = Path(__file__).resolve().parent
+
+
+def _load_common():
+    """image_common.py from beside this file, by path (never from sys.path), once per
+    process, so this tool and compose_gate.py share one lock and one Docker runner."""
+    path = HERE / "image_common.py"
+    name = "_brandsentinel_image_common_" + hashlib.sha256(str(path).encode()).hexdigest()[:16]
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return module
+
+
+common = _load_common()
+EXIT_PASS, EXIT_USAGE, EXIT_REFUSED = common.EXIT_PASS, common.EXIT_USAGE, common.EXIT_REFUSED
+EXIT_FAILED, EXIT_INTERRUPTED = common.EXIT_FAILED, common.EXIT_INTERRUPTED
+EXIT_ERROR, EXIT_LOCK_TIMEOUT = common.EXIT_ERROR, common.EXIT_LOCK_TIMEOUT
+Refused, Failed, LockTimeout, Interrupted = (
+    common.Refused, common.Failed, common.LockTimeout, common.Interrupted
+)  # fmt: skip
+safe, account_lock, root_lock = common.safe, common.account_lock, common.root_lock
+IMAGE_ID, LOCAL_TAG, CHILD_ENV, DOCKER = (
+    common.IMAGE_ID, common.LOCAL_TAG, common.CHILD_ENV, common.DOCKER
+)  # fmt: skip
+SIGNALS, DEFAULT_LOCK_TIMEOUT, MAX_LOCK_TIMEOUT = (
+    common.SIGNALS, common.DEFAULT_LOCK_TIMEOUT, common.MAX_LOCK_TIMEOUT
+)  # fmt: skip
+DOCKER_TIMEOUT = common.DOCKER_TIMEOUT
+
+HOLD_PREFIX = "brandsentinel-sandbox:held-"
+PREFIX = Path("/opt/brandsentinel")
 FILTER = HERE / "stream_filter.py"
 FILTER_EXIT_REFUSED = 3  # stream_filter.EXIT_REFUSED (pinned by a test)
 VERIFY_GRACE = 90.0  # seconds a stopped verifier gets to remove its container (60 s + margin)
 
 ROLLBACK_NAME = "image-rollback.yaml"  # beside the approval record (read_rollback_binding)
-LOCK_DIR = "brandsentinel"
-LOCK_NAME = "image.lock"
-RUNTIME_ROOT = Path("/run/user")  # root finds the account's lock under <this>/<uid>
-RUNTIME_CHAIN_ROOT = Path("/")  # trusted start of the walk to RUNTIME_ROOT; tests replace it
-RUNTIME_ROOT_OWNER = 0  # owner of every directory below the chain root; tests replace this
 REQUIRED_EUID = 0  # approve and restore run as root; tests replace this
-DEFAULT_LOCK_TIMEOUT = 120.0
-MAX_LOCK_TIMEOUT = 3600.0
-DOCKER_TIMEOUT = 120.0
 VERIFY_TIMEOUT = 1800.0
 MAX_REPORT = 8 * 1024 * 1024
-MAX_OUTPUT = 64 * 1024
-REPORT_TEXT = 512
-SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-
-
-class Refused(Exception):
-    def __init__(self, reason: str, detail: str = "") -> None:
-        super().__init__(detail or reason)
-        self.reason = reason
-
-
-class Failed(Exception):
-    def __init__(self, reason: str, detail: str = "") -> None:
-        super().__init__(detail or reason)
-        self.reason = reason
-
-
-class LockTimeout(Exception):
-    pass
-
-
-class Interrupted(Exception):
-    pass
-
-
-def safe(value: object, limit: int = REPORT_TEXT) -> str:
-    """Untrusted bytes or text as printable ASCII, bounded."""
-    if isinstance(value, bytes):
-        value = value.decode("latin-1")
-    elif not isinstance(value, str):
-        value = repr(value)
-    text = "".join(c if " " <= c <= "~" and c != "\\" else f"\\x{ord(c):02x}" for c in value)
-    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def image_id(value: str) -> str:
@@ -148,45 +141,11 @@ def hold_tag(held: str) -> str:
 # --- Docker ------------------------------------------------------------------------------
 
 
-class Docker:
-    """`<exe> --host <host> ...` with a fixed environment and bounded output."""
+class Docker(common.Docker):
+    """The shared runner (image_common.Docker), plus the calls only this tool makes."""
 
     def __init__(self, exe: str, host: str, timeout: float = DOCKER_TIMEOUT) -> None:
-        if not os.path.isabs(exe):
-            raise Refused("usage", "--docker must be an absolute path")
-        if not host.startswith("unix:///"):
-            raise Refused("usage", "--host must be unix:///<absolute socket path>")
-        self.exe, self.host, self.timeout = exe, host, timeout
-
-    def run(self, *args: str) -> tuple[int, str, str]:
-        try:
-            done = subprocess.run(  # noqa: S603 - fixed argv, absolute executable
-                [self.exe, "--host", self.host, *args],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                env=dict(CHILD_ENV),
-                timeout=self.timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            raise Failed("docker_timeout", f"docker {args[0]} did not finish") from None
-        except OSError as exc:
-            raise Failed("docker_unavailable", type(exc).__name__) from None
-        out = done.stdout[:MAX_OUTPUT].decode("utf-8", "replace")
-        err = done.stderr[:MAX_OUTPUT].decode("utf-8", "replace")
-        return done.returncode, out, err
-
-    def resolve(self, ref: str) -> str | None:
-        """The ID `ref` names now, or None if it names nothing."""
-        rc, out, err = self.run("image", "inspect", "--format", "{{.Id}}", ref)
-        if rc != 0:
-            if "No such image" in err:
-                return None
-            raise Failed("docker_failed", f"image inspect {safe(ref)}: {safe(err.strip())}")
-        value = out.strip()
-        if not IMAGE_ID.fullmatch(value):
-            raise Failed("docker_output", f"image inspect {safe(ref)}: {safe(value)}")
-        return value
+        super().__init__(exe, host, timeout)
 
     def tags(self, image: str) -> list[str]:
         rc, out, err = self.run("image", "inspect", "--format", "{{json .RepoTags}}", image)
@@ -212,109 +171,6 @@ class Docker:
         if rc != 0 or not out.strip().startswith("/"):
             raise Failed("docker_failed", f"info: {safe(err.strip() or out.strip())}")
         return out.strip()
-
-
-# --- the image lock ------------------------------------------------------------------------
-
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-def _open_dir(name: str, dir_fd: int | None, owner: int, *, private: bool) -> int:
-    try:
-        fd = os.open(name, _DIR, dir_fd=dir_fd)
-    except FileNotFoundError:
-        raise Refused("lock_missing", "the image lock's directory does not exist") from None
-    except OSError as exc:
-        raise Refused("lock_unsafe", f"lock directory: {type(exc).__name__}") from None
-    st = os.fstat(fd)
-    bad = st.st_mode & (stat.S_IWGRP | stat.S_IWOTH | (0o077 if private else 0))
-    if st.st_uid != owner or bad:
-        os.close(fd)
-        raise Refused("lock_unsafe", "a lock directory has the wrong owner or mode")
-    return fd
-
-
-def _check_lock_file(fd: int, owner: int) -> os.stat_result:
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_nlink != 1:
-        raise Refused("lock_unsafe", "the image lock is not a single regular file of its account")
-    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise Refused("lock_unsafe", "the image lock is writable by others")
-    return st
-
-
-def _flock(fd: int, dir_fd: int, st: os.stat_result, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                raise LockTimeout from None
-            time.sleep(0.05)
-    # The name must still be this file: a lock on a replaced inode serializes nothing.
-    try:
-        now = os.stat(LOCK_NAME, dir_fd=dir_fd, follow_symlinks=False)
-    except OSError:
-        raise Refused("lock_unsafe", "the image lock was removed while waiting") from None
-    if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
-        raise Refused("lock_unsafe", "the image lock was replaced while waiting")
-
-
-def _open_lock(account_uid: int, timeout: float, *, create: bool) -> int:
-    """The held lock on RUNTIME_ROOT/<uid>/brandsentinel/image.lock, for both sides.
-
-    The path is the same for the account and for root, so they always lock the same file:
-    it is never taken from XDG_RUNTIME_DIR. From the trusted chain root, every directory
-    is opened without following links and checked on its descriptor: RUNTIME_ROOT's own
-    directories belong to RUNTIME_ROOT_OWNER and are not writable by others; the
-    account's directories are its own and private. The account (`create`) makes the
-    directory and file if missing and opens the file read-write; root opens it
-    read-only and creates nothing."""
-    parts = RUNTIME_ROOT.relative_to(RUNTIME_CHAIN_ROOT).parts
-    fd = os.open(RUNTIME_CHAIN_ROOT, _DIR)
-    try:
-        for name in parts:
-            nxt = _open_dir(name, fd, RUNTIME_ROOT_OWNER, private=False)
-            os.close(fd)
-            fd = nxt
-        nxt = _open_dir(str(account_uid), fd, account_uid, private=True)
-        os.close(fd)
-        fd = nxt
-        if create:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(LOCK_DIR, 0o700, dir_fd=fd)
-        nxt = _open_dir(LOCK_DIR, fd, account_uid, private=True)
-        os.close(fd)
-        fd = nxt
-        flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY
-        flags |= (os.O_RDWR | os.O_CREAT) if create else os.O_RDONLY
-        try:
-            lock = os.open(LOCK_NAME, flags, 0o600, dir_fd=fd)
-        except FileNotFoundError:
-            raise Refused("lock_missing", "the image lock does not exist (run init-lock)") from None
-        except OSError as exc:
-            raise Refused("lock_unsafe", f"image lock: {type(exc).__name__}") from None
-        try:
-            st = _check_lock_file(lock, account_uid)
-            _flock(lock, fd, st, timeout)
-        except BaseException:
-            os.close(lock)
-            raise
-        return lock
-    finally:
-        os.close(fd)
-
-
-def account_lock(timeout: float) -> int:
-    """The account's own lock, created if missing."""
-    return _open_lock(os.geteuid(), timeout, create=True)
-
-
-def root_lock(account_uid: int, timeout: float) -> int:
-    """Root's hold on the account's existing lock: read-only, never created."""
-    return _open_lock(account_uid, timeout, create=False)
 
 
 # --- the approval record -------------------------------------------------------------------
@@ -516,23 +372,6 @@ def read_report(path: str) -> bytes:
 # --- the subcommands -----------------------------------------------------------------------
 
 
-def _die_with_parent():
-    """A preexec function: the child gets SIGKILL if this process dies, so a filter (and,
-    through its own parent-death signal, its load) or a verifier never outlives the tool
-    or its image lock. Linux prctl(PR_SET_PDEATHSIG), as stream_filter.py does."""
-    import ctypes  # standard library; only needed when a child is started
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    parent = os.getpid()
-
-    def in_child() -> None:
-        if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
-            os._exit(127)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
-
-    return in_child
-
-
 def _need_root() -> None:
     if os.geteuid() != REQUIRED_EUID:
         raise Refused("not_root", "this step is root's")
@@ -573,7 +412,7 @@ def cmd_stage(a, report: dict) -> None:
                 capture_output=True,
                 env=dict(CHILD_ENV),
                 check=False,
-                preexec_fn=_die_with_parent(),
+                preexec_fn=common.die_with_parent(),
             )
         except OSError as exc:
             raise Failed("filter_unavailable", type(exc).__name__) from None
@@ -628,7 +467,7 @@ def cmd_verify(a, report: dict) -> None:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=dict(CHILD_ENV),
-                preexec_fn=_die_with_parent(),
+                preexec_fn=common.die_with_parent(),
             )
         except OSError as exc:
             raise Failed("verifier_unavailable", type(exc).__name__) from None
@@ -653,6 +492,7 @@ def cmd_verify(a, report: dict) -> None:
         os.fsync(out)
     finally:
         os.close(out)
+    report["report_sha256"] = hashlib.sha256(data).hexdigest()
     report["verifier_exit"] = child.returncode
     check_g5a(data, a.expect_id)
     if child.returncode != 0:
@@ -707,7 +547,11 @@ def read_record_or_state() -> str | None:
 def cmd_approve(a, report: dict) -> None:
     _need_root()
     report["id"] = a.id
-    check_g5a(read_report(a.g5a_report), a.id)
+    data = read_report(a.g5a_report)
+    # For the operator's comparison with the sealed G5a evidence (verify reports the same
+    # hash). It binds which report was approved; it does not prove where it came from.
+    report["g5a_report_sha256"] = hashlib.sha256(data).hexdigest()
+    check_g5a(data, a.id)
     _write_under_lock(a, report, a.id)
 
 
@@ -883,37 +727,14 @@ def main(argv: list[str]) -> int:
     except Exception as exc:  # any failure to act or look is never a pass
         code = EXIT_ERROR
         report.update(verdict="error", reason=type(exc).__name__)
-    # The report is the outcome: when run as a program, signals are held off while it is
-    # written (cli); a closed or full stdout never turns the exit code into another one.
-    if _as_program:
-        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-    try:
-        print(json.dumps(report, sort_keys=True), flush=True)
-    except (OSError, ValueError):
-        with contextlib.suppress(OSError, ValueError):
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    # The report is the outcome (common.emit: signals held off as a program).
+    common.emit(report)
     return code
-
-
-def _on_signal(signum: int, _frame: object) -> None:
-    # Raise once, then hold off later signals (blocked, never re-registered as ignored:
-    # CPython refuses that while one is pending). `finally` blocks and the kernel release
-    # the lock and descriptors. A record write is atomic by rename; a tag is atomic in the
-    # daemon; a killed filter withholds index.json, so a killed load names nothing.
-    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-    raise Interrupted(signal.Signals(signum).name)
-
-
-_as_program = False  # set by cli(): only a program changes its process's signal state
 
 
 def cli(argv: list[str]) -> int:
     """The program: install the handlers, then run. main() alone never touches signals."""
-    global _as_program
-    _as_program = True
-    for sig in SIGNALS:
-        signal.signal(sig, _on_signal)
-    return main(argv)
+    return common.run_program(main, argv)
 
 
 if __name__ == "__main__":

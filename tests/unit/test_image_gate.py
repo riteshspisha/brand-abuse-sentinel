@@ -180,9 +180,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(approval, "APPROVAL_PATH", etc / "image-approval.yaml")
     monkeypatch.setattr(approval, "TRUSTED_UID", ME)
     gate = load_gate()
-    monkeypatch.setattr(gate, "RUNTIME_ROOT", runtime_root)
-    monkeypatch.setattr(gate, "RUNTIME_CHAIN_ROOT", tmp_path)
-    monkeypatch.setattr(gate, "RUNTIME_ROOT_OWNER", ME)
+    monkeypatch.setattr(gate.common, "RUNTIME_ROOT", runtime_root)
+    monkeypatch.setattr(gate.common, "RUNTIME_CHAIN_ROOT", tmp_path)
+    monkeypatch.setattr(gate.common, "RUNTIME_ROOT_OWNER", ME)
     monkeypatch.setattr(gate, "REQUIRED_EUID", ME)
     monkeypatch.setattr(gate, "anchor_account_uid", lambda: ME)
     return gate, runtime, tmp_path
@@ -782,9 +782,9 @@ RUNNER = textwrap.dedent(
     spec = importlib.util.spec_from_file_location("image_gate", cfg["script"])
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
-    gate.RUNTIME_ROOT = Path(cfg["runtime_root"])
-    gate.RUNTIME_CHAIN_ROOT = Path(cfg["chain_root"])
-    gate.RUNTIME_ROOT_OWNER = cfg["owner"]
+    gate.common.RUNTIME_ROOT = Path(cfg["runtime_root"])
+    gate.common.RUNTIME_CHAIN_ROOT = Path(cfg["chain_root"])
+    gate.common.RUNTIME_ROOT_OWNER = cfg["owner"]
     sys.exit(gate.cli(sys.argv[2:]))
     """
 )
@@ -1101,18 +1101,31 @@ def test_untrusted_docker_text_is_escaped_in_the_report(env, capsys):
     assert all(" " <= c <= "~" for c in report["detail"]), report
 
 
-def test_the_tool_is_standard_library_plus_the_approval_reader():
-    text = SCRIPT.read_text()
-    imports = {
+def _top_level_imports(text: str) -> set[str]:
+    return {
         line.split()[1].split(".")[0]
         for line in text.splitlines()
         if line.startswith(("import ", "from "))
     }
-    assert imports <= {
-        "argparse", "contextlib", "fcntl", "json", "os", "re", "signal", "stat",
-        "subprocess", "sys", "time", "pathlib",
-    }  # fmt: skip
+
+
+STDLIB = {
+    "argparse", "contextlib", "fcntl", "hashlib", "importlib", "json", "os", "re",
+    "signal", "stat", "subprocess", "sys", "time", "pathlib",
+}  # fmt: skip
+
+
+def test_the_tool_is_standard_library_plus_the_approval_reader():
+    text = SCRIPT.read_text()
+    assert _top_level_imports(text) <= STDLIB
     assert "from brandsentinel.store import approval" in text
+
+
+def test_the_shared_module_is_standard_library_only():
+    # stage runs under the installed M8 interpreter at G1: nothing from brandsentinel.
+    text = (SCRIPT.parent / "image_common.py").read_text()
+    assert _top_level_imports(text) <= STDLIB
+    assert "brandsentinel" not in "".join(line for line in text.splitlines() if "import" in line)
 
 
 def test_the_filter_is_the_only_load_path():
@@ -1441,7 +1454,7 @@ def test_root_side_lock_checks(env, capsys, monkeypatch, hazard):
     write_record(B7)
     bind_rollback(M8)
     if hazard == "owner":
-        monkeypatch.setattr(gate, "RUNTIME_ROOT_OWNER", ME + 1)
+        monkeypatch.setattr(gate.common, "RUNTIME_ROOT_OWNER", ME + 1)
     else:
         lock_path(runtime).chmod(0o666)
     code, report = run(gate, "restore", "--id", M8, capsys=capsys)
@@ -1529,3 +1542,33 @@ def test_stage_verify_approve_activate_end_to_end(env, capsys):
     code, _ = activate(gate, daemon, image.id, capsys)
     assert code == gate.EXIT_PASS and daemon.local() == image.id
     assert approval.load_approval().image_id == image.id
+
+
+# --- U13c integration corrections (2026-11-28) ---------------------------------------------
+
+
+def test_verify_and_approve_report_the_g5a_report_hash(env, capsys):
+    # Provenance stays procedural: the operator compares this hash with the sealed G5a
+    # evidence before approving. It binds which report was approved, not who wrote it.
+    import hashlib
+
+    gate, _, tmp = env
+    good = json.loads(g5a_report(tmp).read_text())
+    code, out, saved = verify(gate, tmp, capsys, fake_prefix(tmp, good, 0))
+    assert code == gate.EXIT_PASS, out
+    digest = hashlib.sha256(saved.read_bytes()).hexdigest()
+    assert out["report_sha256"] == digest
+    run(gate, "init-lock", capsys=capsys)
+    code, report = approve(gate, tmp, capsys, report=saved)
+    assert code == gate.EXIT_PASS and report["g5a_report_sha256"] == digest
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620])
+def test_a_lock_file_with_any_group_or_other_bit_is_refused(env, capsys, mode):
+    # The documented contract is 0600; a group-readable lock is not it.
+    gate, runtime, _ = env
+    lock_path(runtime).parent.mkdir(mode=0o700)
+    lock_path(runtime).write_text("")
+    lock_path(runtime).chmod(mode)
+    code, report = run(gate, "init-lock", capsys=capsys)
+    assert (code, report["reason"]) == (gate.EXIT_REFUSED, "lock_unsafe")

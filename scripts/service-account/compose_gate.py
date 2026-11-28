@@ -1,0 +1,546 @@
+"""The Compose wrapper: every Compose start of a sandbox-image service, by image ID only
+(B7 plan, U13c: "Compose (F6)"; KTD12, invariant I-IMG).
+
+    compose_gate.py --host unix://... --stack {sandbox,lab} --config ABS up [--force-recreate]
+    compose_gate.py --host unix://... --stack {sandbox,lab} --config ABS {start,restart}
+    compose_gate.py --host unix://... --stack {sandbox,lab} {stop,down,ps,logs}
+
+Run with the installed interpreter under `-I -B`. It prints one JSON report line on
+stdout. `docker/compose.yaml` (`egress-proxy`) and `docker/lab.compose.yaml`
+(`lab-proxy`, `lab-sandbox-proxy`) take their image from `BS_SANDBOX_IMAGE`, which has
+no default (`${BS_SANDBOX_IMAGE:?}`), with `pull_policy: never`, so a Compose run
+outside this wrapper cannot start them at all. The wrapper never passes a name there.
+
+The grammar is closed: the wrapper builds the whole Compose command line itself from a
+stack and an action. Nothing the caller writes reaches Compose, so no Compose option,
+alias, file, profile, project or subcommand can be smuggled in. Anything else
+(`create`, `run`, `exec`, `pull`, `build`, `rm`, ...) is refused as unsupported.
+
+Actions, by what Compose does with them:
+- **Starting** (`up` creates or recreates and starts; `start` and `restart` start
+  existing containers). They need an explicit, validated configuration (`--config`, an
+  absolute path; `data_dir` absolute; no `BRANDSENTINEL_*` variable: D4), then the U14
+  selection rule (`brandsentinel.store.image_selection`), unchanged:
+  - **enforced** (the anchor's account, or a production-class store): only as the
+    anchor's account, under the image lock (`image_common.py`, shared with
+    `image_gate.py`). It reads the root-owned approval record (`brandsentinel.store.
+    approval`), and requires the complete eligibility that U13b defines: the record names
+    an ID, and both `brandsentinel-sandbox:local` and the configured `sandbox.image`
+    resolve to that ID. Between approval and activation they differ, so starts are
+    refused (`not_activated`), as U14 refuses sandbox stages. The variable is set to the
+    record's ID.
+  - **not enforced** (a development host, or another account on a host with an anchor
+    and a non-production store): `sandbox.image` is resolved to an ID once, no lock, no
+    record.
+  `start` and `restart` create nothing, so before Compose runs every existing
+  sandbox-image container must already be on that ID, else they are refused
+  (`container_not_eligible`; `up` recreates). After Compose returns (or fails, or is
+  interrupted), the wrapper re-reads the record and the references (enforced, still
+  under the lock), then checks every sandbox-image container of the stack (by fixed name
+  and by Compose labels): one on another image ID is removed (`docker rm --force`) and
+  the run fails. That check is containment: it cannot stop a wrong container from
+  starting briefly. Prevention is the ID passed at creation, and for start and restart
+  the check before Compose runs.
+- **Not starting** (`stop`, `down`, `ps`, `logs`): no configuration, no record, no lock.
+  The variable is set to an inert ID that names no image and cannot be made to (an
+  all-zero digest is not a valid tag), so stopping and rollback work even with a
+  missing or unsafe record, and `pull_policy: never` keeps it from being fetched. They
+  are still refused as root, with a `.env` in the project directory, or with a missing
+  Compose file.
+
+Compose runs in its own process group (the Docker CLI and the Compose plugin it starts);
+on a signal or the timeout the whole group is killed. If the wrapper itself is SIGKILLed,
+only the CLI has a parent-death signal: whether the plugin then stops is the Docker
+CLI's behaviour, verified in the integrated gate, not assumed here.
+
+Isolation of the Compose run: a fixed environment (PATH, LC_ALL, the variable, and a
+private, empty Docker configuration directory as DOCKER_CONFIG and HOME), so no
+inherited `BS_SANDBOX_IMAGE`, `COMPOSE_*` or `DOCKER_*` variable, Docker context, CLI
+configuration, credential helper, proxy setting or user plugin directory applies. The
+Compose plugin is found only in the system plugin directories. The project directory is
+the tree's `docker/`; an empty env file is passed, and a `.env` there is refused. Every
+Docker call names `--host`.
+
+The account controls its own daemon: a manual `docker compose` (with the variable set
+by hand), `docker tag` or `docker run` outside this wrapper bypasses it (an accident
+control, AGENTS.md section 3). The G8 rollback start from the M8 tree's own Compose
+files is the plan's one allowed start outside the wrapper (runbook, "Rollback").
+
+Exit codes (as image_gate.py): 0 pass; 2 usage or unsupported; 3 refused (before
+Compose ran); 4 Compose, Docker, a re-read or containment failed (the report says what
+runs now); 5 interrupted (likewise); 6 any other error (named by its type); 7 the image
+lock was not obtained in time.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load_common():
+    """image_common.py from beside this file, by path, once per process (as image_gate)."""
+    path = HERE / "image_common.py"
+    name = "_brandsentinel_image_common_" + hashlib.sha256(str(path).encode()).hexdigest()[:16]
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return module
+
+
+common = _load_common()
+Refused, Failed, LockTimeout, Interrupted = (
+    common.Refused, common.Failed, common.LockTimeout, common.Interrupted
+)  # fmt: skip
+safe = common.safe
+
+DOCKER_DIR = HERE.parent.parent / "docker"  # the tree's own Compose files; tests replace it
+VARIABLE = "BS_SANDBOX_IMAGE"
+# Names no image: no image has the all-zero digest, and a 64-hex repository name is not a
+# valid tag, so no `docker tag` can make it one (to be confirmed in the integrated gate).
+INERT = "sha256:" + "0" * 64
+COMPOSE_TIMEOUT = 600.0
+REAP_TIMEOUT = 30.0  # after a kill: how long the wrapper waits for Compose's pipes
+OUTPUT_TAIL = 2048
+LOG_LINES = "500"
+
+
+@dataclass(frozen=True)
+class Stack:
+    file: str
+    profiles: tuple[str, ...]
+    project: str  # the file's `name:`
+    services: tuple[str, ...]  # the sandbox-image services
+    containers: tuple[str, ...]  # their fixed container names
+
+
+STACKS = {
+    "sandbox": Stack("compose.yaml", ("sandbox",), "brandsentinel", ("egress-proxy",),
+                     ("bs-egress-proxy",)),
+    "lab": Stack("lab.compose.yaml", (), "brandsentinel-lab",
+                 ("lab-proxy", "lab-sandbox-proxy"), ("bs-lab-proxy", "bs-lab-sandbox-proxy")),
+}  # fmt: skip
+STARTING = {"up": ("up", "--detach", "--no-build", "--pull", "never"), "start": ("start",),
+            "restart": ("restart",)}  # fmt: skip
+NOT_STARTING = {"stop": ("stop",), "down": ("down",), "ps": ("ps", "--all"),
+                "logs": ("logs", "--no-color", "--tail", LOG_LINES)}  # fmt: skip
+ACTIONS = {**STARTING, **NOT_STARTING}
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise Refused("usage", message)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = _Parser(prog="compose_gate.py", allow_abbrev=False, add_help=True)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--docker", default=common.DOCKER)
+    ap.add_argument("--stack", required=True, choices=sorted(STACKS))
+    ap.add_argument("--config")
+    ap.add_argument("--lock-timeout", type=_timeout, default=common.DEFAULT_LOCK_TIMEOUT)
+    ap.add_argument("action")
+    ap.add_argument("--force-recreate", action="store_true")
+    return ap
+
+
+def _timeout(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a number") from None
+    if not 0 < number <= common.MAX_LOCK_TIMEOUT:
+        raise argparse.ArgumentTypeError(f"must be in (0, {common.MAX_LOCK_TIMEOUT:g}]")
+    return number
+
+
+# --- configuration and selection (D4, U14) -----------------------------------------------
+
+
+def load_explicit_config(path: str | None):
+    """The configuration for a start: given explicitly, absolute, validated, with an
+    absolute data_dir and no store variable. Never inferred from the working directory."""
+    if not path:
+        raise Refused("config_required", "a start needs --config")
+    if not os.path.isabs(path):
+        raise Refused("config_not_absolute", "--config must be an absolute path")
+    if any(k.startswith("BRANDSENTINEL_") for k in os.environ):
+        raise Refused("store_variable", "a BRANDSENTINEL_* variable is set")
+    from brandsentinel import config as configuration
+
+    try:
+        config = configuration.load_config(Path(path))
+    except configuration.ConfigError:
+        raise Refused("config_invalid", "the configuration does not load") from None
+    if not config.data_dir.is_absolute():
+        raise Refused("data_dir_relative", "data_dir must be absolute")
+    return config
+
+
+def select(config):
+    """(enforce, reason, account UID or None), by U14's rule, unchanged."""
+    from brandsentinel.store import image_selection
+
+    try:
+        facts = image_selection.gather(config.data_dir)
+        selection = image_selection.decide(facts)
+    except image_selection.SelectionRefused as exc:
+        raise Refused(exc.check, "image selection") from None
+    return selection.enforce, selection.reason, facts.account_uid
+
+
+def read_record() -> str | None:
+    from brandsentinel.store import approval
+
+    try:
+        record = approval.load_approval()
+    except approval.ApprovalRefused as exc:
+        raise Refused("record_" + exc.check.split("_", 1)[1], "the approval record") from None
+    return None if record is None else record.image_id
+
+
+def eligible(docker, config) -> str:
+    """The record's ID, if the complete eligibility holds now (under the lock)."""
+    record = read_record()
+    if record is None:
+        raise Refused("record_missing", "no approval record: nothing may be started")
+    references = dict.fromkeys((common.LOCAL_TAG, config.sandbox.image))
+    for ref in references:
+        if docker.resolve(ref) != record:
+            raise Refused("not_activated", f"{safe(ref)} does not resolve to the approved ID")
+    return record
+
+
+def development_id(docker, config) -> str:
+    resolved = docker.resolve(config.sandbox.image)
+    if resolved is None:
+        raise Refused("image_missing", f"{safe(config.sandbox.image)} names no image")
+    return resolved
+
+
+# --- Compose -----------------------------------------------------------------------------
+
+
+def check_project(stack: Stack) -> Path:
+    directory = DOCKER_DIR
+    with contextlib.suppress(FileNotFoundError):
+        os.lstat(directory / ".env")
+        raise Refused("env_file_present", "a .env file in the Compose project directory")
+    compose_file = directory / stack.file
+    if not compose_file.is_file() or compose_file.is_symlink():
+        raise Refused("compose_file", "the Compose file is missing or not a regular file")
+    return compose_file
+
+
+def compose_argv(docker, stack: Stack, compose_file: Path, env_file: Path, action: str,
+                 force_recreate: bool) -> list[str]:  # fmt: skip
+    argv = ["compose", "--project-directory", str(DOCKER_DIR), "--file", str(compose_file)]
+    for profile in stack.profiles:
+        argv += ["--profile", profile]
+    argv += ["--env-file", str(env_file), "--ansi", "never", *ACTIONS[action]]
+    if force_recreate:
+        argv.append("--force-recreate")
+    return docker.argv(*argv)
+
+
+def _kill_group(child: subprocess.Popen) -> None:
+    """SIGKILL Compose's whole process group: the Docker CLI and the Compose plugin it
+    runs as its own child. Then reap, with a bound: a process outside the group that
+    still holds the pipes cannot keep the wrapper (and its lock) waiting."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError):
+        child.kill()
+    try:
+        child.communicate(timeout=REAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        for stream in (child.stdout, child.stderr):
+            with contextlib.suppress(OSError):
+                stream.close()
+        child.wait(timeout=REAP_TIMEOUT)
+
+
+def run_compose(argv: list[str], env: dict, report: dict) -> int:
+    """Compose in its own process group, its CLI dying with the wrapper. It is started
+    with signals held, so a signal cannot leave it unrecorded. On any exception (a
+    signal, the timeout) the group is killed and reaped before the exception goes on: a
+    request already sent may still complete in the daemon, which containment then sees."""
+    with common.signals_held():
+        try:
+            child = subprocess.Popen(  # noqa: S603 - argv built here, absolute executable
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                process_group=0,
+                preexec_fn=common.die_with_parent(),
+            )
+        except OSError as exc:
+            raise Failed("compose_unavailable", type(exc).__name__) from None
+    try:
+        out, err = child.communicate(timeout=COMPOSE_TIMEOUT)
+    except BaseException as exc:
+        with common.signals_held():
+            _kill_group(child)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise Failed("compose_timeout", "Compose did not finish; it was killed") from None
+        raise
+    report["compose_exit"] = child.returncode
+    report["compose_output"] = safe(err[-OUTPUT_TAIL:], OUTPUT_TAIL * 4)
+    report["_stdout"] = out
+    return child.returncode
+
+
+def _image_of(docker, container: str) -> str:
+    """The container's image ID, "absent", or "unknown" (any other answer or failure)."""
+    try:
+        rc, out, err = docker.run("container", "inspect", "--format", "{{.Image}}", container)
+    except Failed:
+        return "unknown"
+    if rc != 0:
+        return "absent" if "No such" in err else "unknown"
+    value = out.strip()
+    return value if common.IMAGE_ID.fullmatch(value) else "unknown"
+
+
+def stack_containers(docker, stack: Stack) -> tuple[list[str], bool]:
+    """Every container of the stack's sandbox-image services: the fixed names, plus any
+    container carrying their Compose project and service labels (a recreate's temporary
+    name, a second instance). The flag says whether the label listing succeeded."""
+    found = list(stack.containers)
+    complete = True
+    for service in stack.services:
+        try:
+            rc, out, _ = docker.run(
+                "ps", "--all", "--no-trunc", "--format", "{{.ID}}",
+                "--filter", f"label=com.docker.compose.project={stack.project}",
+                "--filter", f"label=com.docker.compose.service={service}",
+            )  # fmt: skip
+        except Failed:
+            rc, out = 1, ""
+        if rc != 0:
+            complete = False
+            continue
+        found += [line.strip() for line in out.splitlines() if line.strip()]
+    return list(dict.fromkeys(found)), complete
+
+
+def contain(docker, stack: Stack, expected: str | None) -> dict:
+    """Each sandbox-image container of the stack: "ok" (on `expected`), "absent",
+    "removed" (it ran another image and was removed), "remove_failed" or "unknown".
+    With no expected ID (the approval was withdrawn), every one present is removed.
+    A Docker failure on one container never stops the others from being checked."""
+    names, complete = stack_containers(docker, stack)
+    state = {} if complete else {"(listing)": "unknown"}
+    for name in names:
+        current = _image_of(docker, name)
+        if current == "absent":
+            if name in stack.containers:
+                state[name] = "absent"
+            continue
+        if expected is not None and current == expected:
+            state[name] = "ok"
+            continue
+        with contextlib.suppress(Failed):
+            docker.run("rm", "--force", name)
+        state[name] = "removed" if _image_of(docker, name) == "absent" else "remove_failed"
+    return state
+
+
+def precheck(docker, stack: Stack, image: str) -> None:
+    """start and restart create nothing: they run what exists. So every existing
+    sandbox-image container must already be on `image` before Compose runs (prevention
+    for these actions); anything else is refused, and `up` (which recreates) is the way
+    to replace it. Containment after the start still runs."""
+    names, complete = stack_containers(docker, stack)
+    if not complete:
+        raise Refused("container_unknown", "the stack's containers could not be listed")
+    for name in names:
+        current = _image_of(docker, name)
+        if current == "unknown":
+            raise Refused("container_unknown", "a sandbox-image container could not be inspected")
+        if current not in ("absent", image):
+            raise Refused("container_not_eligible",
+                          "a sandbox-image container runs another image ID (use up)")  # fmt: skip
+
+
+def _verdict(state: dict, compose_rc: int, reread: str | None) -> None:
+    """In order: a container that may still run another image (STOP); a record or
+    reference changed under the lock (STOP); a removed container; Compose's failure; a
+    missing container."""
+    if "remove_failed" in state.values() or "unknown" in state.values():
+        raise Failed("containment_failed", "a container on another image may still run: STOP")
+    if reread not in (None, "unchanged"):
+        raise Failed("record_changed", "the approval or a reference changed under the lock: STOP")
+    if "removed" in state.values():
+        raise Failed("containment_mismatch", "a container ran another image ID; it was removed")
+    if compose_rc != 0:
+        raise Failed("compose_failed", "Compose failed")
+    if "absent" in state.values():
+        raise Failed("containment_missing", "a sandbox-image service has no container")
+
+
+# --- the command ---------------------------------------------------------------------------
+
+
+def command(a, report: dict) -> None:
+    if os.geteuid() == 0:
+        raise Refused("root_refused", "Compose runs as the account, never as root")
+    if a.action not in ACTIONS:
+        raise Refused("unsupported_command", f"{safe(a.action, 40)} is not supported")
+    if a.force_recreate and a.action != "up":
+        raise Refused("usage", "--force-recreate is only for up")
+    stack = STACKS[a.stack]
+    report.update(stack=a.stack, action=a.action)
+    private = None
+    try:
+        private = Path(tempfile.mkdtemp(prefix="bs-compose-"))
+        (private / "config.json").write_text("{}\n")
+        env_file = private / "empty.env"
+        env_file.write_bytes(b"")
+        child_env = dict(common.CHILD_ENV, DOCKER_CONFIG=str(private), HOME=str(private))
+        docker = common.Docker(a.docker, a.host, env=child_env)
+        compose_file = check_project(stack)
+        if a.action in NOT_STARTING:
+            report["image_id"] = None
+            env = dict(child_env, **{VARIABLE: INERT})
+            argv = compose_argv(docker, stack, compose_file, env_file, a.action, False)
+            if run_compose(argv, env, report) != 0:
+                raise Failed("compose_failed", "Compose failed")
+            if a.action in ("ps", "logs"):
+                for line in report["_stdout"][: common.MAX_OUTPUT].splitlines():
+                    sys.stderr.write(safe(line, 4096) + "\n")
+            return
+        config = load_explicit_config(a.config)
+        enforce, reason, account = select(config)
+        report.update(enforced=enforce, selection=reason)
+        if not enforce:
+            image = development_id(docker, config)
+            _start(docker, stack, compose_file, env_file, child_env, image, a, report, None)
+            return
+        if account is None or os.geteuid() != account or os.getuid() != account:
+            raise Refused("not_account", "enforced starts run only as the anchor's account")
+        fd = common.account_lock(a.lock_timeout)
+        try:
+            image = eligible(docker, config)  # only now, under the lock
+            _start(docker, stack, compose_file, env_file, child_env, image, a, report, config)
+        finally:
+            os.close(fd)
+    finally:
+        if private is not None:
+            with common.signals_held():
+                shutil.rmtree(private, ignore_errors=True)
+
+
+def _start(docker, stack, compose_file, env_file, child_env, image, a, report, config) -> None:
+    """Compose by `image` (an ID), then the re-read (enforced) and containment. Once
+    Compose has run, every outcome reports what the stack's containers run now."""
+    report["image_id"] = image
+    if a.action in ("start", "restart"):
+        precheck(docker, stack, image)
+    env = dict(child_env, **{VARIABLE: image})
+    argv = compose_argv(docker, stack, compose_file, env_file, a.action, a.force_recreate)
+    rc, stopped = 1, None
+    try:
+        rc = run_compose(argv, env, report)
+    except BaseException as exc:  # interrupted or failed: contain first, then decide
+        stopped = exc
+    # Still under the lock, with signals held: look, and contain.
+    with common.signals_held():
+        expected = image
+        if config is not None:
+            try:
+                expected = _reread(docker, config, image, report)
+            except Exception:
+                report["reread"], expected = "reread_failed", None
+        report["containment"] = contain(docker, stack, expected)
+    state = report["containment"]
+    if stopped is not None:
+        if "remove_failed" in state.values() or "unknown" in state.values():
+            report["interrupted_by"] = type(stopped).__name__
+            raise Failed("containment_failed", "a container on another image may still run: STOP")
+        raise stopped
+    _verdict(state, rc, report.get("reread"))
+
+
+def _reread(docker, config, image: str, report: dict) -> str | None:
+    """After the start, still under the lock: the record and the references again. The
+    ID containers must run is the record's now (None when it is gone or unsafe)."""
+    try:
+        record = read_record()
+    except Refused:
+        record = None
+    if record != image:
+        report["reread"] = "record_changed"
+        return record
+    try:
+        refs = {ref: docker.resolve(ref) for ref in (common.LOCAL_TAG, config.sandbox.image)}
+    except Failed:
+        report["reread"] = "reference_unknown"
+        return record
+    report["reread"] = "unchanged" if set(refs.values()) == {image} else "reference_moved"
+    return record
+
+
+def main(argv: list[str]) -> int:
+    report: dict = {"tool": "compose_gate"}
+    code = common.EXIT_PASS
+    try:
+        if "--" in argv:  # no separator: every argument is the wrapper's own option
+            raise Refused("usage", "-- is not accepted")
+        options = [arg.split("=", 1)[0] for arg in argv if arg.startswith("--")]
+        if len(options) != len(set(options)):
+            raise Refused("usage", "an option is given more than once")
+        try:
+            a = parser().parse_args(argv)
+        except SystemExit as exc:  # --help
+            return common.EXIT_USAGE if exc.code else common.EXIT_PASS
+        common.Docker(a.docker, a.host)  # validates the form before anything else
+        command(a, report)
+        report.update(verdict="pass", reason=None)
+    except Refused as exc:
+        usage = exc.reason in ("usage", "unsupported_command")
+        code = common.EXIT_USAGE if usage else common.EXIT_REFUSED
+        report.update(verdict="refused", reason=exc.reason, detail=safe(str(exc)))
+    except Failed as exc:
+        code = common.EXIT_FAILED
+        report.update(verdict="failed", reason=exc.reason, detail=safe(str(exc)))
+    except LockTimeout:
+        code = common.EXIT_LOCK_TIMEOUT
+        report.update(verdict="failed", reason="lock_timeout", detail="the image lock is held")
+    except Interrupted as exc:
+        code = common.EXIT_INTERRUPTED
+        report.update(verdict="interrupted", reason="interrupted", detail=safe(str(exc)))
+    except Exception as exc:  # any failure to act or look is never a pass
+        code = common.EXIT_ERROR
+        report.update(verdict="error", reason=type(exc).__name__)
+    report.pop("_stdout", None)
+    common.emit(report)
+    return code
+
+
+def cli(argv: list[str]) -> int:
+    """The program: install the handlers, then run. main() alone never touches signals."""
+    return common.run_program(main, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(cli(sys.argv[1:]))

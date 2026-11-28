@@ -8,6 +8,8 @@ skipped, never as passed).
 
 import asyncio
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ from brandsentinel.sandbox import preflight
 from brandsentinel.sandbox.runner import DockerCli, SandboxRunner, SandboxSpec
 
 REPO = Path(__file__).parents[1]
+COMPOSE_GATE = REPO / "scripts" / "service-account" / "compose_gate.py"
 PROBE = (Path(__file__).parent / "probe.py").read_text()
 INSTANCE = "test"
 PROXY_IP = "172.31.251.2"
@@ -41,8 +44,7 @@ class SandboxNet:
     proxy_container: str
     gateway: str  # reserved only (inhibit_ipv4): no container or namespace holds it
     proxy_networks: frozenset[str]
-    compose_file: str
-    compose_args: tuple[str, ...] = ()
+    stack: str  # compose_gate.py --stack: "sandbox" (docker/compose.yaml) or "lab"
 
     @property
     def settings(self) -> dict:
@@ -53,17 +55,17 @@ class SandboxNet:
         }
 
     def up(self, docker: "DockerCli") -> None:
-        compose(docker, self.compose_file, *self.compose_args, "up", "-d")
+        compose(docker, self.stack, "up")
         wait_running(docker, self.proxy_container)
 
 
 PRODUCTION_NET = SandboxNet(
     "bs_sandbox", PROXY_IP, "bs-egress-proxy", "172.31.251.1",
-    frozenset({"bs_sandbox", "bs_egress"}), "compose.yaml", ("--profile", "sandbox"),
+    frozenset({"bs_sandbox", "bs_egress"}), "sandbox",
 )  # fmt: skip
 LAB_SANDBOX_NET = SandboxNet(
     "bs_lab_sandbox", LAB_SANDBOX_PROXY_IP, "bs-lab-sandbox-proxy", "172.31.254.1",
-    frozenset({"bs_lab_sandbox", "bs_lab"}), "lab.compose.yaml",
+    frozenset({"bs_lab_sandbox", "bs_lab"}), "lab",
 )  # fmt: skip
 SANDBOX_NETS = (PRODUCTION_NET, LAB_SANDBOX_NET)
 
@@ -105,11 +107,18 @@ def runtime_or_skip() -> DockerCli:
 
 
 def sandbox_image_id(docker: DockerCli) -> str:
-    """The configured sandbox image's ID, as the runtime preflight resolved it."""
+    """The configured sandbox image's ID, as the runtime preflight resolved it. Every
+    direct test start (`docker run`) uses it, never a tag (B7 U13c, F6'). Once the
+    Compose wrapper has started a stack on this endpoint, the two must agree: the
+    wrapper selects by U14's rule from the host's own anchor and record, so under the
+    service account (G8) this also checks that the tests run the approved ID."""
     if docker.host not in _IMAGE_IDS:
         report = _preflight(docker)
         assert report.ok, report.reasons()
-    return _IMAGE_IDS[docker.host]
+    image = _IMAGE_IDS[docker.host]
+    wrapped = _WRAPPER_IDS.get(docker.host)
+    assert wrapped in (None, image), f"the Compose wrapper started {wrapped}, tests use {image}"
+    return image
 
 
 def make_runner(
@@ -170,12 +179,46 @@ def labelled(docker: DockerCli, instance: str = INSTANCE) -> list[str]:
     return [n for n in r.stdout.split() if n]
 
 
-def compose(docker: DockerCli, file: str, *args: str, timeout: float = 300) -> None:
-    cmd = docker.argv("compose", "-f", str(REPO / "docker" / file), *args)
+# The ID the Compose wrapper started each endpoint's stacks on (B7 U13c).
+_WRAPPER_IDS: dict[str, str] = {}
+_SCRATCH_CONFIG: list[Path] = []
+
+
+def scratch_config() -> Path:
+    """An explicit configuration for the wrapper's starts (D4): an absolute path with an
+    absolute, never-created scratch data_dir and the default sandbox image reference."""
+    if not _SCRATCH_CONFIG:
+        scratch = Path(tempfile.mkdtemp(prefix="bs-compose-config-"))
+        path = scratch / "config.yaml"
+        path.write_text(f"data_dir: {json.dumps(str(scratch / 'data'))}\n")
+        _SCRATCH_CONFIG.append(path)
+    return _SCRATCH_CONFIG[0]
+
+
+def compose_argv(docker: DockerCli, stack: str, action: str) -> list[str]:
+    binary = docker.binary if os.path.isabs(docker.binary) else shutil.which(docker.binary)
+    assert binary, f"no {docker.binary} on PATH"
+    return [
+        sys.executable, "-I", "-B", str(COMPOSE_GATE), "--docker", binary,
+        "--host", docker.host, "--stack", stack, "--config", str(scratch_config()), action,
+    ]  # fmt: skip
+
+
+def compose(docker: DockerCli, stack: str, action: str, timeout: float = 900) -> dict:
+    """Compose only through scripts/service-account/compose_gate.py, by image ID. The
+    wrapper gets a fixed environment: nothing of the test process's own reaches it."""
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
     r = subprocess.run(  # noqa: S603 - fixed argv
-        cmd, capture_output=True, text=True, timeout=timeout, env=docker.env(), check=False
-    )
-    assert r.returncode == 0, r.stderr[-3000:]
+        compose_argv(docker, stack, action), capture_output=True, text=True,
+        timeout=timeout, env=env, check=False,
+    )  # fmt: skip
+    lines = r.stdout.splitlines()
+    assert r.returncode == 0 and lines, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+    report = json.loads(lines[-1])
+    if report.get("image_id"):
+        previous = _WRAPPER_IDS.setdefault(docker.host, report["image_id"])
+        assert previous == report["image_id"], "the wrapper started two different IDs"
+    return report
 
 
 def wait_running(docker: DockerCli, name: str, timeout: float = 60) -> None:

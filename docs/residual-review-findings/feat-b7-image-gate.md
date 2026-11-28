@@ -2,7 +2,7 @@
 
 These are the known limits of `scripts/service-account/image_gate.py` and the rewired `load-image.sh`, the second part of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("Image loading and activation", KTD12, invariant I-IMG).
 
-**Status: development-tested offline only, with a stubbed Docker.** Nothing here is installed in production: the installed M8 loader still loads and tags before it verifies. No real daemon has run these tools. Compose still starts the proxies by tag until U13c. Acceptance is U13's integrated real-daemon gate on its final head, then U3 and the promotion gates.
+**Status: development-tested offline only, with a stubbed Docker.** Nothing here is installed in production: the installed M8 loader still loads and tags before it verifies. No real daemon has run these tools. U13c's Compose wrapper ([residual findings](feat-b7-compose-gate.md)) shares this tool's lock and Docker runner (`image_common.py`). Acceptance is U13's integrated real-daemon gate on its final head, then U3 and the promotion gates.
 
 ## What it does
 
@@ -24,8 +24,11 @@ These are the known limits of `scripts/service-account/image_gate.py` and the re
 
 ## Contracts for U13c and later steps
 
+Since U13c, the lock and the Docker runner live in `scripts/service-account/image_common.py`, loaded by path by this tool and by `compose_gate.py`, so both use one implementation. It is standard library only, so `stage` still runs under the installed M8 interpreter at G1; the sealed kit carries it with this tool.
+
 - **The image lock.** An exclusive `flock` on `/run/user/<account UID>/brandsentinel/image.lock`. Both sides compute this path the same way; it is never taken from `XDG_RUNTIME_DIR`, so the account and root can never lock different files.
-  - The account creates it: directory 0700, file 0600, both its own, opened without following links, close-on-exec (never inherited by Docker), with one link only.
+  - The account creates it: directory 0700, file 0600, both its own, opened without following links, close-on-exec (never inherited by Docker), with one link only. Since U13c the check matches that contract: a lock file with any group or other permission bit is refused (`lock_unsafe`); before, only group or other write was.
+  - Trust boundary: the account's own private directory. The lock keeps the kit's tools from interleaving; it does not resist the account deliberately replacing its own lock between its own steps (accident control).
   - Both walk from `/` one directory at a time without following links, checking each owner and mode on its descriptor: `/run` and `/run/user` root's and not writable by others, the account's directories its own and private. Root uses the anchor account's UID, opens the existing file read-only and never creates anything there.
   - Waiting is bounded (`--lock-timeout`, default 120 s, at most 3600 s). A timeout is exit 7, `lock_timeout`.
   - After locking, the name must still be the locked file, else `lock_unsafe`: a lock on a replaced file serializes nothing.
@@ -67,11 +70,12 @@ The load-and-verify tests of the old `load-image.sh` were removed from `tests/un
 ## Residual limits
 
 - **The account controls its own daemon.** A manual `docker load`, `tag` or `run` outside the tools bypasses them, as does a lock file the account replaces between its own steps. These are accident controls (`AGENTS.md` section 3); file permissions are the boundary between accounts. The account can also hold the lock so that root's steps time out: that is availability, never eligibility.
-- **Provenance is procedural.** The expected and approved IDs, and the rollback binding's ID, must be copied from sealed records. The G5a report is produced by the account (with any `--prefix` it chose), and only the owner's approval binds it.
-- **Between approval and activation** the record and `:local` differ, so U14 disables sandbox stages (fail closed). A wrapped Compose create in U13c would start the recorded, approved ID.
+- **Provenance is procedural.** The expected and approved IDs, and the rollback binding's ID, must be copied from sealed records. The G5a report is produced by the account (with any `--prefix` it chose), and only the owner's approval binds it. `approve` checks the report's structure and its ID binding; it does not authenticate its origin, and a well-formed passing report does not prove that the verifier ran. Since U13c, `verify` prints `report_sha256` and `approve` prints `g5a_report_sha256`, and the runbook (step 6) requires the operator to compare them with the sealed G5a evidence before approving.
+- **Between approval and activation** the record and `:local` differ, so U14 disables sandbox stages (fail closed), and U13c's wrapper refuses to start the proxies (`not_activated`): eligibility is the record and the active reference together.
 - **Durability.** The record and the directory are flushed. A crash between the rename and the directory flush can show the old record after reboot, never part of either.
 - **Hold tags accumulate**, one per image ever replaced. The tools never untag, remove or prune; cleanup is a separate, authorized step.
 - **Staging's post-checks are detection.** A daemon that named the image despite the filter is reported as a STOP, after the fact.
+- **Docker calls and interruption** (corrected in U13c). Before, an ordinary Docker call's CLI had no parent-death signal: a SIGKILLed tool left it running, and a tag could be applied after the tool and its lock were gone, inside the next holder's transaction; a SIGTERM killed the CLI mid-call, so the report could be read before a request already sent had completed. Now every Docker CLI dies with the tool, and as a program the tool holds TERM, INT and HUP until the call returns. Remaining: a request the CLI had already sent when the tool was SIGKILLed (or the call timed out) may still complete in the daemon; killing a client does not cancel a daemon operation. Effect on I-IMG: such a tag is one the tool had decided under the lock (the hold tag, or `:local` to the record's ID at that moment), so at worst `:local` and the record differ afterwards and U14 and the wrapper fail closed. Recovery: re-run activation, or re-read `:local`. A real-daemon case is in the integrated gate.
 - **Not run on a real daemon.** Tagging by ID, the hold-tag form, `RepoTags` for an unnamed image and "No such image" detection rely on U15's DV4/DV5 evidence and the stub. They are cases in U13's integrated real-daemon gate.
 - **The Docker CLI's own configuration** (`~/.docker/config.json`, read through the password database) is the account's own; the child gets no `DOCKER_*` variable and an explicit `--host`, as for the filter.
 - **A signal before the handlers exist** (interpreter start) ends the tool without a report, before it has changed anything.

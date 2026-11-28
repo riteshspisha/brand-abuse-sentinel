@@ -35,7 +35,7 @@ LAB = "http://go-luminafoundation.test"
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "lab.compose.yaml", "up", "-d")
+    compose(d, "lab", "up")
     for name in ("bs-lab-web", LAB_SANDBOX_NET.proxy_container):
         wait_running(d, name)
     yield d

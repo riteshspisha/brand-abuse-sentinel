@@ -102,7 +102,7 @@ its container ([security model](../concepts/security.md#image-identity)). It is
 implemented (merged as #37, 2026-11-25) and development-tested: its Docker gate (SP3) failed
 on 2026-11-25 on a pre-existing lab-mode DNS lookup, since fixed, and then passed on the
 integration commit (622 passed, 0 skipped). It is not promoted: release acceptance (U3) and production acceptance
-(G8) take their own evidence. Compose starts by ID (U13) have not started.
+(G8) take their own evidence. Compose starts by ID (U13c) are development-tested offline only.
 
 U13's first step, the G1 stream filter (`scripts/service-account/stream_filter.py`), is
 development-tested, and nothing calls it yet. Its previous version passed a test against a
@@ -111,9 +111,16 @@ build's metadata, is tested offline only
 ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
 It remains a proposed control. U13's second step, staging through the filter, approval and
 activation by image ID (`scripts/service-account/image_gate.py`, `load-image.sh`), is
-development-tested offline only with a stubbed Docker; it is not installed, and Compose
-still starts the proxies by tag
-([residual findings](../residual-review-findings/feat-b7-image-gate.md)).
+development-tested offline only with a stubbed Docker; it is not installed
+([residual findings](../residual-review-findings/feat-b7-image-gate.md)). U13's third
+step, the Compose wrapper (`scripts/service-account/compose_gate.py`), which starts the
+proxies only by the approved and activated image ID, with the test starts and
+`validate.sh` going through it, is development-tested offline only with a stubbed Docker
+and Compose; no real daemon has run it. It is an accident control within the account,
+and its post-start check is detection, not prevention
+([residual findings](../residual-review-findings/feat-b7-compose-gate.md)). U13's
+integrated real-daemon gate, including `docker or security` and the lab Compose path, has
+not run.
 
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are

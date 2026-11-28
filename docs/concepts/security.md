@@ -102,7 +102,12 @@ Each job is a fresh container, created with:
 #### Image identity
 
 Implemented in the repository for B7 U14 (KTD12, option C); **not released or
-promoted**. Compose still creates the proxies by tag until U13.
+promoted**. Compose starts the proxies through the wrapper
+(`scripts/service-account/compose_gate.py`, B7 U13c, in the repository and not promoted),
+by the approved and activated ID; the Compose files cannot start them without it. This is
+an accident control within the account: a hand-set variable, `docker tag` or `docker run`
+bypasses it, and its post-start check is detection, not prevention
+([residual findings](../residual-review-findings/feat-b7-compose-gate.md)).
 
 - **One resolution per run.** The runtime preflight (`prepare_runtime`) resolves
   `sandbox.image` to its full ID once. The runner it returns creates every container by

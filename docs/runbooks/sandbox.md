@@ -194,13 +194,25 @@ Rollback: `sudo loginctl disable-linger brandsentinel && sudo userdel -r brandse
 ```sh
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock     # the rootless endpoint, for manual commands
 scripts/build-sandbox-image.sh                             # refuses a rootful endpoint
-docker compose -f docker/compose.yaml --profile sandbox up -d
+CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config, absolute data_dir
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
+    --stack sandbox --config "$CFG" up                     # the egress proxy, by image ID
 brandsentinel sandbox check                                # account, runtime, network + direct-egress probe
 brandsentinel sandbox sweep                                # manual orphan removal (also automatic at startup)
 
-docker compose -f docker/lab.compose.yaml up -d            # the lab (offline)
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
+    --stack lab --config "$CFG" up                         # the lab (offline)
 brandsentinel -c config/lab.yaml analyze --fetch donate-luminafoundation.test
 ```
+
+Since B7 U13c, `egress-proxy`, `lab-proxy` and `lab-sandbox-proxy` start only through
+the Compose wrapper (`scripts/service-account/compose_gate.py`): their image is the
+required variable `BS_SANDBOX_IMAGE`, so a plain `docker compose up` refuses to start
+them. The wrapper resolves the image to its ID (on a development host, the configured
+`sandbox.image`; under the service account, the approved and activated ID), passes only
+that ID, and checks afterwards that each proxy runs it. `stop`, `down`, `ps` and `logs`
+need no configuration: `... --stack lab stop`. Its other actions are `start`, `restart`
+and `up --force-recreate`; anything else is refused.
 
 Verification:
 

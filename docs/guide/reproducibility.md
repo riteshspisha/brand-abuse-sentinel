@@ -40,7 +40,8 @@ registries and the candidate sites themselves. Run them only with a scratch conf
 only when contacting those parties is acceptable to you.
 
 ```sh
-docker compose -f docker/compose.yaml --profile certstream up -d    # local certstream-server-go (optional)
+BS_SANDBOX_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+    docker compose -f docker/compose.yaml --profile certstream up -d    # local certstream-server-go (optional; the inert ID names no image)
 uv run brandsentinel -c scratch.yaml analyze isha.in                 # passive: DNS, RDAP, TLS, similarity; no case
 uv run brandsentinel -c scratch.yaml sweep isha.in                   # one dnstwist sweep (many DNS queries)
 uv run brandsentinel -c scratch.yaml run --no-dnstwist --duration 150   # live CertStream
@@ -69,8 +70,9 @@ sandbox stages run only lab content. That override is for development only.
 
 ```sh
 scripts/build-sandbox-image.sh                               # brandsentinel-sandbox:local; refuses a rootful endpoint
-docker compose -f docker/compose.yaml --profile sandbox up -d   # bs_sandbox network + egress proxy
-docker compose -f docker/lab.compose.yaml up -d                 # lab sites + lab proxies (internal networks)
+CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config for the Compose wrapper
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack sandbox --config "$CFG" up   # bs_sandbox + egress proxy, by image ID
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack lab --config "$CFG" up       # lab sites + lab proxies (internal networks)
 uv run brandsentinel -c dev-lab.yaml sandbox check              # account, runtime, network + direct-egress probe
 uv run brandsentinel -c dev-lab.yaml sandbox selftest media
 uv run brandsentinel -c dev-lab.yaml sandbox selftest browser

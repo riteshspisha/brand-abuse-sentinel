@@ -51,7 +51,7 @@ TEST_NET = "bs_isolation_control"
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "compose.yaml", "--profile", "sandbox", "up", "-d")
+    compose(d, "sandbox", "up")
     wait_running(d, "bs-egress-proxy")
     yield d
     assert labelled(d) == []
