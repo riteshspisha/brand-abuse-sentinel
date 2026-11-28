@@ -200,3 +200,15 @@ def test_the_release_pocket_may_be_old(tmp_path):
 
 def test_the_snapshot_id_is_far_from_a_week_edge_in_the_fixture():
     assert timedelta(seconds=WEEK) == timedelta(days=7)
+
+
+# The base image's newest layer (history `created`, from the preserved characterization of
+# mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a...). Its own packages
+# must exist in the snapshot, so the snapshot must not be older. Update with the base digest.
+BASE_DIGEST = "sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0"
+BASE_CREATED = "20260915T211159Z"
+
+
+def test_the_snapshot_is_not_older_than_the_base_image():
+    assert BASE_DIGEST in _text(), "the base digest changed: update BASE_CREATED with it"
+    assert _snapshot_id() >= BASE_CREATED

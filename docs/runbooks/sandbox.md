@@ -237,7 +237,9 @@ Signature checks are APT's defaults: nothing is marked trusted and no check is r
 and no mutable repository remains to fall back to. The build step also refuses: a base APT
 configuration that relaxes verification or sets a proxy; any update error
 (`--error-on=any`), so a suite cannot drop out silently; any index set other than exactly
-this snapshot's `noble`, `noble-updates` and `noble-security`; and an index dated after the
+this snapshot's `noble`, `noble-updates` and `noble-security` (APT names its index files after
+the configured URI, so this checks the configuration, not the origin; the build log's `Get:`
+lines record the hosts contacted); and an index dated after the
 snapshot, or (updates, security) more than 7 days before it. Ubuntu's Release files carry
 no `Valid-Until`, so APT alone would accept a replayed older signed index; the date check
 is what refuses one. Whether the snapshot path serves every suite is verified at the first
@@ -252,7 +254,8 @@ digest:
 - review the installed packages against Ubuntu Security Notices for noble at least once a
   month, and whenever a notice names one of them or their dependencies;
 - to refresh, set `UBUNTU_SNAPSHOT` to a recent full timestamp (UTC,
-  `YYYYMMDDTHHMMSSZ`, after the fixes needed), in its own reviewed commit;
+  `YYYYMMDDTHHMMSSZ`, after the fixes needed, and not before the base image's `created`
+  time, or the base's own package versions may be unavailable), in its own reviewed commit;
 - a new snapshot is a material change to the archive-producing environment: build,
   recharacterize the archive and record the installed package list, then re-run the
   checks that depend on the image (U10's verifier, SP3, the filter's representative load)
@@ -309,7 +312,8 @@ Sandbox image `brandsentinel-sandbox:local`, 3.97 GB.
   `filelock` 4.0.12 that `tldextract` needs from `uv.lock`; `virtualenv` declares
   `filelock<4`, and pip reports the conflict at build time. BrandSentinel never imports or
   runs `virtualenv` (a unit test checks the source), and the venv's own site-packages come
-  first on its path. The integrated gate checks, inside the built image, the installed
+  first on its path. The integrated gate must check (in the U13 integrated kit, not yet
+  run), inside the built image, the installed
   `filelock` version and location, BrandSentinel's import paths, and `pip check`: exactly
   this one conflict is expected, and any other is a STOP. Removing
   `--system-site-packages` is post-B7 hardening (it changes the verifier's contract).
