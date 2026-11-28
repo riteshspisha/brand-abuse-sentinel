@@ -120,7 +120,9 @@ bypasses it, and its post-start check is detection, not prevention
   production class. Lab mode follows the same rule.
 - **When enforcing**, the root-owned approval record (`/etc/brandsentinel/image-approval.yaml`,
   read by `store/approval.py`) must exist, be safe and well formed, and name the
-  resolved ID. The network check also requires the configured proxy container
+  resolved ID; `brandsentinel-sandbox:local`, the reference that activation moves, must
+  name it too (complete eligibility, B7 amendment A7, 2026-11-28), so a configuration whose
+  `sandbox.image` is the approved ID itself does not stand in for the activation. The network check also requires the configured proxy container
   (`sandbox.proxy_container`; `bs-lab-sandbox-proxy` in the lab configuration) to run that
   ID, read from the container itself.
 - **Failures are named and fail closed:** `image_selection` (a refused selection),

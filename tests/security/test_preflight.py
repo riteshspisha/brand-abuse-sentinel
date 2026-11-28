@@ -969,3 +969,48 @@ def test_the_configured_tag_cannot_be_read_as_an_option(fake_docker, host):
     prepared(fake_docker, host.dev, image="--help")
     lookups = [c for c in fake_docker.calls() if c[2:4] == ["image", "inspect"]]
     assert lookups and all(c[-2:] == ["--", "--help"] for c in lookups)
+
+
+# --- complete eligibility (B7 amendment A7, 2026-11-28) ----------------------------------
+# Enforcing needs the record, the configured sandbox.image and brandsentinel-sandbox:local
+# (the reference activation moves) to name one ID. A configuration whose sandbox.image is
+# the approved ID itself must not make an approved-but-not-activated image eligible.
+
+ACTIVE = "brandsentinel-sandbox:local"
+
+
+@pytest.mark.parametrize("lab", [False, True], ids=["production-mode", "lab-mode"])
+def test_an_alternate_config_naming_the_approved_id_before_activation_is_refused(
+    fake_docker, host, lab
+):
+    host.as_account()
+    host.write_record(OTHER_ID)  # approved (G5b); :local still names ECHO (no G5c yet)
+    runner, report = prepared(fake_docker, host.dev, lab=lab, image=OTHER_ID)
+    assert runner is None and report.image_id is None
+    assert list(failed(report)) == ["image_approved"]
+    assert ACTIVE in failed(report)["image_approved"]
+    assert not creates(fake_docker)
+
+
+def test_after_activation_the_alternate_config_is_eligible(fake_docker, host):
+    host.as_account()
+    host.write_record(OTHER_ID)
+    fake_docker.set_tag(ACTIVE, OTHER_ID)  # G5c
+    runner, report = prepared(fake_docker, host.dev, image=OTHER_ID)
+    assert report.ok, report.reasons()
+    assert runner.image_id == OTHER_ID and runner.image_enforced
+
+
+def test_enforcing_with_no_active_reference_is_refused(fake_docker, host):
+    host.as_account()
+    host.write_record(OTHER_ID)
+    fake_docker.set_tag(ACTIVE, None)
+    runner, report = prepared(fake_docker, host.dev, image=OTHER_ID)
+    assert runner is None and list(failed(report)) == ["image_approved"]
+
+
+def test_a_development_host_never_consults_the_active_reference(fake_docker, host):
+    fake_docker.set_tag(ACTIVE, None)
+    runner, report = prepared(fake_docker, host.dev, image=OTHER_ID)
+    assert report.ok, report.reasons()
+    assert runner.image_id == OTHER_ID and not runner.image_enforced
