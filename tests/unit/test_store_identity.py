@@ -759,3 +759,61 @@ def test_a_deeply_nested_marker_is_unclassifiable(tmp_path):
     s.mkdir()
     (s / identity.MARKER_NAME).write_text("[" * 4000)
     assert _refused(identity.classify, s, None) == ("unclassifiable",)
+
+
+# --- K19 findings 1 and 2 (2026-11-28): duplicate keys and malformed account names -----
+
+
+def _lines(host: Host) -> list[str]:
+    return _anchor_text(host.store, host.config, host.prefix).splitlines(keepends=True)
+
+
+@pytest.mark.parametrize("key", ["account", "store_path", "config_path", "install_prefix"])
+def test_a_duplicate_anchor_key_is_refused(host, key):
+    # Before: the last value won silently, and the key order still looked right.
+    lines = _lines(host)
+    index = next(i for i, line in enumerate(lines) if line.startswith(key + ":"))
+    other = {"account": "intruder", "store_path": "/elsewhere", "config_path": "/x.yaml",
+             "install_prefix": "/x"}[key]  # fmt: skip
+    lines.insert(index + 1, f"{key}: {other}\n")
+    host.write_anchor("".join(lines))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)
+
+
+def test_a_duplicate_complete_key_is_refused(host):
+    lines = _lines(host)
+    host.write_anchor("".join([*lines[:-1], "complete: false\n", lines[-1]]))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "base: &b {account: intruder}\n<<: *b\n",
+        "<<: {account: intruder}\n",
+    ],
+    ids=["merge-alias", "merge-inline"],
+)
+def test_a_merge_key_cannot_supply_or_replace_an_anchor_key(host, text):
+    host.write_anchor(text + "".join(_lines(host)))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)
+
+
+@pytest.mark.parametrize(
+    "account",
+    ['"svc\\n"', '"svc\\n\\n"', "|\n  svc", '"svc "', '" svc"', '"Svc"', '"svc\\t"',
+     '"' + "a" * 33 + '"', '"1svc"', '"svc\\u00e9"', '""'],
+    ids=["newline", "two-newlines", "block-scalar", "trailing-space", "leading-space",
+         "upper", "tab", "too-long", "digit-first", "non-ascii", "empty"],
+)  # fmt: skip
+def test_a_malformed_account_name_is_refused(host, account):
+    lines = _lines(host)
+    lines[0] = f"account: {account}\n"
+    host.write_anchor("".join(lines))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)
+
+
+@pytest.mark.parametrize("account", ["svc", "brandsentinel", "_svc", "svc-1", "a" * 32])
+def test_well_formed_account_names_are_still_accepted(host, account):
+    host.write_anchor(_anchor_text(host.store, host.config, host.prefix, account=account))
+    assert identity.load_anchor().account == account

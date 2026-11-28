@@ -59,7 +59,7 @@ Nothing in this step enforces image identity. The record `/etc/brandsentinel/ima
   - Two other close paths have no regression test: closing a refused directory, and the final close after a missing entry returns `None`. Both were refused as unsafe in review experiments.
 - **Interruption.** An asynchronous exception, such as `KeyboardInterrupt`, arriving between a successful `open` and the assignment of its descriptor could leak that descriptor. This is theoretical and not tested.
 
-## Pre-existing anchor findings (unresolved, not changed here)
+## Pre-existing anchor findings (fixed 2026-11-28)
 
 Both findings concern `src/brandsentinel/store/identity.py`, which this change does not modify. They need a **scoped triage before U3/U4 release acceptance**. The approval record inherits neither of them, because it is matched on its fixed form.
 
@@ -72,7 +72,7 @@ Both findings concern `src/brandsentinel/store/identity.py`, which this change d
    - The likely effect is a mismatch against the real account name, which fails closed.
 
 - **Severity:** low for both. The anchor is root-owned and written by the owner's procedure.
-- **Status:** open, and needs an owner decision. Both were found and verified during this unit's reviews (2026-11-22 and 2026-11-23).
+- **Status:** found and verified during this unit's reviews (2026-11-22 and 2026-11-23). **Fixed 2026-11-28** (B7 K19 findings 1 and 2, in the repository, not promoted): the anchor is read with a SafeLoader that refuses a repeated key and a YAML merge key (`<<`), and the account must fully match `[a-z_][a-z0-9_-]{0,31}`, so a trailing newline, a block scalar or whitespace is refused (`anchor_unsafe`). Ownership, location, sentinel and key-order checks are unchanged. Tests in `tests/unit/test_store_identity.py`, shown failing first. The store marker still uses `yaml.safe_load`: a duplicate `class:` there can only make a store look production, which is the more restrictive class.
 
 ## Verification (development only, 2026-11-22)
 
