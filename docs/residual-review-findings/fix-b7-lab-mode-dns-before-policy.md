@@ -37,8 +37,10 @@ and every lab-only refusal test.
 - **Lab-map keys are compared verbatim** with canonical hosts. A key with upper case or a trailing dot never matches and
   fails closed. Pre-existing.
 - **An IP-shaped lab-map key** (pre-existing, configuration only) would make that literal count as a lab host, with the
-  literal itself as its address. `config/lab.yaml` has none. Suggested follow-up for release-security triage: a
-  `LabSettings` validator that requires canonical hostnames as keys, and `validate` ignoring the lab map for literals.
+  literal itself as its address. `config/lab.yaml` has none. **Fixed 2026-11-28** (B7 K19 finding 5): `LabSettings`
+  refuses any key that is not a canonical hostname (lower-case labels, no trailing dot, an alphabetic last label), so
+  no address literal in any spelling, upper case or trailing dot can be a key (`tests/unit/test_lab_host_keys.py`,
+  failing first). netguard itself is unchanged: with no such key possible, `validate` needs no literal exception.
 - **Other lab-mode network paths are outside this change.** Enrichment is offline in the shipped lab configuration
   (`dns_records` resolves through its own resolver when enabled), and TLS collection refuses lab mode before validation.
 - **The NFKC/IDNA folding residual of M3** still holds outside lab mode ([M3](feat-m3-guarded-fetch-enrichment.md)).
