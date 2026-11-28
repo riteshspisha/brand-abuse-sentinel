@@ -7,6 +7,10 @@ cd "$(dirname "$0")/.."
 DOCKER_HOST=${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock}
 export DOCKER_HOST
 TAG=${TAG:-brandsentinel-sandbox:local}
+# The release builder for B7 is Docker's legacy builder (K18 option A): it ignores the
+# Dockerfile's `# syntax=` front end and produced the characterized archive shape. Forced
+# here, so installing buildx never switches builders silently. BuildKit is post-B7 work.
+export DOCKER_BUILDKIT=0
 
 if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
     echo "refusing to build: $DOCKER_HOST is not a rootless Docker endpoint" >&2
@@ -48,6 +52,7 @@ EOF
 # it would copy the checkout's absolute path into an image layer.
 sh scripts/uv-export-locked.sh . --no-dev --extra sandbox --no-emit-project --no-header \
     --format requirements-txt --output-file docker/dist/requirements.txt >/dev/null
+echo "builder: legacy (DOCKER_BUILDKIT=0), engine $(docker version --format '{{.Server.Version}}')"
 docker build --file docker/Dockerfile.sandbox --tag "$TAG" docker
 rm -rf docker/dist
 docker image inspect --format 'built {{.Id}} ({{.Size}} bytes)' "$TAG"

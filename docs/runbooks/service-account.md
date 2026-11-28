@@ -130,6 +130,14 @@ repeating steps 4-9.
        --wheel <release wheel> --expect-wheel-sha256 <image wheel sha256 printed by the build>
    ```
 
+   The image is built with Docker's **legacy builder**, forced by the script
+   (`DOCKER_BUILDKIT=0`; B7 decision K18, option A), which prints `builder: legacy` and the
+   engine version. It ignores the Dockerfile's `# syntax=` front end; a BuildKit builder
+   would change the archive shape and needs its own characterization (post-B7). The
+   Ubuntu packages the Dockerfile installs are not pinned: they come from the base image's
+   configured, signed archive at build time, so a later build may install other versions,
+   and the image ID is not reproducible from the commit alone. The build record keeps the
+   installed package versions; that identifies, not reproduces, what was installed.
    The build script prints `wheel source: <commit>`, the image wheel's sha256 and
    `Generator: hatchling 1.32.4`, the pinned backend
    ([Reproducible wheels](../development/testing.md#reproducible-wheels)), and refuses
