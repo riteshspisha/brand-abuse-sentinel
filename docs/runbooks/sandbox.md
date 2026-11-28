@@ -233,10 +233,15 @@ their dependencies) come only from one dated snapshot of the Ubuntu archive
 Dockerfile removes the base image's own sources and writes a single deb822 source,
 `https://snapshot.ubuntu.com/ubuntu/<ID>/`, suites `noble noble-updates noble-security`,
 components `main universe`, signed by `/usr/share/keyrings/ubuntu-archive-keyring.gpg`.
-Signature and metadata checks are APT's defaults: nothing is marked trusted and no
-validity check is relaxed, so a missing snapshot, a bad signature or expired metadata
-fails the build, and no mutable repository remains to fall back to. After
-`apt-get update` the build fails unless every downloaded index is this snapshot's.
+Signature checks are APT's defaults: nothing is marked trusted and no check is relaxed,
+and no mutable repository remains to fall back to. The build step also refuses: a base APT
+configuration that relaxes verification or sets a proxy; any update error
+(`--error-on=any`), so a suite cannot drop out silently; any index set other than exactly
+this snapshot's `noble`, `noble-updates` and `noble-security`; and an index dated after the
+snapshot, or (updates, security) more than 7 days before it. Ubuntu's Release files carry
+no `Valid-Until`, so APT alone would accept a replayed older signed index; the date check
+is what refuses one. Whether the snapshot path serves every suite is verified at the first
+build (E1), not here.
 
 What this gives: the same base image and snapshot ID select the same package versions.
 What it does not: bit-for-bit reproducibility (layer timestamps, the base image's own

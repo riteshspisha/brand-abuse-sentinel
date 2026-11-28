@@ -8,26 +8,42 @@ FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a9ffc2b4b59
 # Ubuntu packages only from one dated, signed snapshot of the archive (B7 K19 finding 3,
 # option C). The base image's sources (a cloud mirror and the security host, both mutable)
 # are removed; the one source is the snapshot, verified with the Ubuntu archive keyring as
-# any archive is (nothing is marked trusted, no validity check is relaxed). A missing
-# snapshot, a bad signature or expired metadata fails the build. After the update the
-# build refuses unless every index came from this snapshot. This pins the package set for
-# this base image; it does not make the image bit-for-bit reproducible.
+# any archive is (nothing is marked trusted, no check is relaxed). The step refuses:
+# - a base APT configuration that relaxes verification or sets a proxy;
+# - any update error (--error-on=any), so a suite cannot drop out silently;
+# - any index set other than exactly this snapshot's noble, noble-updates, noble-security;
+# - an InRelease dated after the snapshot, or (updates, security) more than 7 days before
+#   it: a replayed older signed index is refused (Ubuntu's Release files carry no
+#   Valid-Until, so APT alone would accept one).
+# This pins the package set for this base image; it is not bit-for-bit reproducibility.
 # Refresh: docs/runbooks/sandbox.md, "Ubuntu package snapshot".
 ARG UBUNTU_SNAPSHOT=20261128T000000Z
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
-    && printf '%s\n' \
+RUN set -eu; S="$UBUNTU_SNAPSHOT"; L=/var/lib/apt/lists; \
+    if apt-config dump | grep -iqE '(AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories|AllowUnauthenticated|Trusted) "(1|true|yes)"|(Check-Valid-Until|Check-Date|Verify-Peer|Verify-Host) "(0|false|no)"|::Proxy "[^"]'; then \
+        echo "refusing: the base image's APT configuration relaxes verification or sets a proxy" >&2; exit 1; fi; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
+    printf '%s\n' \
         'Types: deb' \
-        "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/" \
+        "URIs: https://snapshot.ubuntu.com/ubuntu/${S}/" \
         'Suites: noble noble-updates noble-security' \
         'Components: main universe' \
         'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
-        > /etc/apt/sources.list.d/ubuntu-snapshot.sources \
-    && apt-get update \
-    && ls /var/lib/apt/lists | grep -E '_(In)?Release$' > /tmp/apt-indexes \
-    && test -s /tmp/apt-indexes \
-    && ! grep -v "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_dists_" /tmp/apt-indexes \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv \
-    && rm -rf /var/lib/apt/lists/* /tmp/apt-indexes
+        > /etc/apt/sources.list.d/ubuntu-snapshot.sources; \
+    apt-get update --error-on=any; \
+    { ls "$L" | grep -E '_(In)?Release$' || true; } | LC_ALL=C sort > /tmp/apt-indexes; \
+    printf 'snapshot.ubuntu.com_ubuntu_%s_dists_%s_InRelease\n' "$S" noble "$S" noble-security "$S" noble-updates \
+        | LC_ALL=C sort > /tmp/apt-expected; \
+    if ! cmp -s /tmp/apt-indexes /tmp/apt-expected; then \
+        echo "refusing: the APT indexes are not exactly this snapshot's" >&2; cat /tmp/apt-indexes >&2; exit 1; fi; \
+    snap=$(date -u -d "$(echo "$S" | sed -E 's/^(....)(..)(..)T(..)(..)(..)Z$/\1-\2-\3 \4:\5:\6 UTC/')" +%s); \
+    for suite in noble noble-updates noble-security; do \
+        t=$(date -u -d "$(sed -n 's/^Date: //p' "$L/snapshot.ubuntu.com_ubuntu_${S}_dists_${suite}_InRelease" | head -1)" +%s); \
+        if [ "$t" -gt $((snap + 3600)) ]; then echo "refusing: $suite is dated after the snapshot" >&2; exit 1; fi; \
+        if [ "$suite" != noble ] && [ "$t" -lt $((snap - 604800)) ]; then \
+            echo "refusing: $suite is dated more than 7 days before the snapshot" >&2; exit 1; fi; \
+    done; \
+    apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv; \
+    rm -rf /var/lib/apt/lists/* /tmp/apt-indexes /tmp/apt-expected
 
 COPY dist/ /tmp/dist/
 # Every dependency, Playwright included, is installed from hash-pinned

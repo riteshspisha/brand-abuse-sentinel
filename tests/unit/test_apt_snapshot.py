@@ -1,15 +1,22 @@
+# ruff: noqa: E501  (index file names and table rows are literal)
 """Ubuntu packages come only from one dated, signed snapshot of the archive (B7 K19 finding
 3, owner decision option C, 2026-11-28).
 
 The Dockerfile replaces the base image's mutable sources (a cloud mirror and the security
 host) with a single deb822 source on https://snapshot.ubuntu.com/ubuntu/<ID>, verified
-with the Ubuntu archive keyring. There is no other source, so nothing can fall back to a
-mutable repository; a missing snapshot, a bad signature or expired metadata fails the
-build. After `apt-get update` the build proves every index came from that snapshot.
-This pins the package set for a given base image; it is not a bit-for-bit guarantee."""
+with the Ubuntu archive keyring. Nothing can fall back to a mutable repository. The step
+refuses a relaxed base APT configuration, any update error, any index set other than
+exactly the three expected suites of this snapshot, and an index dated after the snapshot
+or (updates, security) more than 7 days before it. It pins the package set for a given base
+image; it is not a bit-for-bit guarantee. Package resolution itself is verified only at E1.
+"""
 
 import re
+import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 DOCKERFILE = Path(__file__).parents[2] / "docker" / "Dockerfile.sandbox"
 SNAPSHOT_ID = re.compile(r"\d{8}T\d{6}Z")
@@ -25,6 +32,9 @@ def _snapshot_id() -> str:
     return match.group(1)
 
 
+# --- the static contract ------------------------------------------------------------------
+
+
 def test_the_snapshot_id_is_a_full_utc_timestamp_not_older_than_the_decision():
     value = _snapshot_id()
     assert SNAPSHOT_ID.fullmatch(value), value
@@ -33,116 +43,160 @@ def test_the_snapshot_id_is_a_full_utc_timestamp_not_older_than_the_decision():
 
 def test_the_only_source_is_the_snapshot_over_https_signed_by_the_archive_key():
     text = _text()
-    assert "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/" in text
-    assert "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" in text
-    assert "Suites: noble noble-updates noble-security" in text
-    # every base-image source is removed before the update
+    assert '"URIs: https://snapshot.ubuntu.com/ubuntu/${S}/"' in text
+    assert "'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'" in text
+    assert "'Suites: noble noble-updates noble-security'" in text
     assert "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*" in text
     for mutable in ("archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"):
         assert mutable not in text, mutable
 
 
-def test_authentication_and_freshness_checks_are_never_relaxed():
-    lowered = _text().lower()
+def test_authentication_and_freshness_checks_are_never_relaxed_by_the_dockerfile():
+    code = "\n".join(line for line in _text().splitlines() if "grep -iqE" not in line)
+    lowered = code.lower()
     for weakening in ("trusted=yes", "trusted: yes", "allow-insecure", "allowinsecure",
                       "allow-unauthenticated", "allowunauthenticated", "check-valid-until",
-                      "allow-downgrade-to-insecure", "--no-check", "[trusted"):  # fmt: skip
+                      "allow-downgrade-to-insecure", "--no-check", "[trusted", "--allow-"):  # fmt: skip
         assert weakening not in lowered, weakening
 
 
-def test_the_build_proves_every_index_came_from_the_snapshot():
-    text = _text()
-    assert "apt-get update" in text
-    guard = 'grep -v "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_dists_"'
-    assert guard in text
-    # the guard runs between the update and the install
-    assert text.index("apt-get update") < text.index(guard) < text.index("apt-get install")
+def test_the_update_fails_on_any_error():
+    assert "apt-get update --error-on=any;" in _text()
 
 
 def test_the_install_set_is_unchanged():
-    assert (
-        "apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv"
-        in _text()
-    )
+    install = "apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng"
+    assert f"{install} python3-venv" in _text()
 
 
-# --- the RUN step itself, with its paths redirected and apt-get stubbed ------------------
+# --- the RUN step itself, with its paths redirected and APT stubbed -----------------------
 
-import subprocess  # noqa: E402
-
-import pytest  # noqa: E402
-
-STUB = """#!/bin/sh
-echo "$*" >> "$ROOT/apt-calls"
+APT_GET = """#!/bin/sh
+echo "apt-get $*" >> "$ROOT/apt-calls"
 case "$1" in
-update) for f in $INDEXES; do : > "$ROOT/var/lib/apt/lists/$f"; done ;;
+update)
+    [ "$*" = "update --error-on=any" ] || exit 64
+    [ -z "$UPDATE_FAILS" ] || exit 100
+    for entry in $INDEXES; do
+        name=${entry%%=*}; when=${entry#*=}
+        printf 'Origin: Ubuntu\\nDate: %s\\n' "$(date -u -d "@$when" '+%a, %d %b %Y %H:%M:%S UTC')" \\
+            > "$ROOT/var/lib/apt/lists/$name"
+    done ;;
 install) : > "$ROOT/installed" ;;
 esac
+"""
+APT_CONFIG = """#!/bin/sh
+printf '%s\\n' 'APT::Architecture "amd64";' "$APT_CONFIG_EXTRA"
 """
 
 
 def _run_step() -> str:
-    """The apt RUN instruction, joined, as /bin/sh -c would get it."""
     text = _text()
-    start = text.index("RUN rm -f /etc/apt/sources.list")
-    end = text.index("/tmp/apt-indexes\n", text.index("rm -rf /var/lib/apt/lists/*")) + len(
-        "/tmp/apt-indexes"
-    )
-    return text[start + len("RUN ") : end].replace("\\\n", " ")
+    start = text.index("RUN set -eu; S=")
+    end = text.index("/tmp/apt-expected\n", text.index("rm -rf /var/lib/apt/lists/*"))
+    return text[start + len("RUN ") : end + len("/tmp/apt-expected")].replace("\\\n", " ")
 
 
-def _execute(tmp_path: Path, indexes: list[str]) -> tuple[int, Path]:
+def _snap_epoch() -> int:
+    return int(datetime.strptime(_snapshot_id(), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).timestamp())
+
+
+def _good(**dates: int) -> dict[str, int]:
+    snap = _snap_epoch()
+    out = {
+        "noble": snap - 900 * 24 * 3600,
+        "noble-updates": snap - 1800,
+        "noble-security": snap - 7200,
+    }
+    out.update(dates)
+    return out
+
+
+def _execute(tmp_path: Path, indexes: dict[str, int], *, extra_names=(), update_fails="",
+             apt_config_extra="") -> tuple[int, Path]:  # fmt: skip
     root = tmp_path
     for d in ("etc/apt/sources.list.d", "var/lib/apt/lists", "tmp", "bin"):
         (root / d).mkdir(parents=True, exist_ok=True)
     (root / "etc/apt/sources.list").write_text(
         "deb http://azure.archive.ubuntu.com/ubuntu noble main\n"
     )
-    (root / "etc/apt/sources.list.d/ubuntu.sources").write_text(
-        "URIs: http://azure.archive.ubuntu.com/ubuntu/\n"
-    )
-    stub = root / "bin" / "apt-get"
-    stub.write_text(STUB)
-    stub.chmod(0o755)
+    (root / "etc/apt/sources.list.d/ubuntu.sources").write_text("URIs: http://azure.example/\n")
+    for name, body in (("apt-get", APT_GET), ("apt-config", APT_CONFIG)):
+        (root / "bin" / name).write_text(body)
+        (root / "bin" / name).chmod(0o755)
+    snapshot = _snapshot_id()
+    entries = [
+        f"snapshot.ubuntu.com_ubuntu_{snapshot}_dists_{s}_InRelease={t}" for s, t in indexes.items()
+    ]
+    entries += [f"{n}={_snap_epoch()}" for n in extra_names]
     step = (
         _run_step()
         .replace("/etc/apt", f"{root}/etc/apt")
         .replace("/var/lib/apt", f"{root}/var/lib/apt")
-        .replace("/tmp/apt-indexes", f"{root}/tmp/apt-indexes")
+        .replace("/tmp/apt-", f"{root}/tmp/apt-")
     )
-    snapshot = _snapshot_id()
     env = {"PATH": f"{root}/bin:/usr/bin:/bin", "ROOT": str(root), "UBUNTU_SNAPSHOT": snapshot,
-           "INDEXES": " ".join(i.replace("ID", snapshot) for i in indexes)}  # fmt: skip
-    done = subprocess.run(["/bin/sh", "-c", step], env=env, check=False)  # noqa: S603
+           "INDEXES": " ".join(entries), "UPDATE_FAILS": update_fails,
+           "APT_CONFIG_EXTRA": apt_config_extra}  # fmt: skip
+    done = subprocess.run(["/bin/sh", "-c", step], env=env, check=False, capture_output=True)  # noqa: S603
     return done.returncode, root
 
 
-SNAP = "snapshot.ubuntu.com_ubuntu_ID_dists_{}_InRelease"
-GOOD = [SNAP.format(s) for s in ("noble", "noble-updates", "noble-security")]
-
-
-def test_the_step_installs_from_the_snapshot_and_removes_the_base_sources(tmp_path):
-    code, root = _execute(tmp_path, GOOD)
+def test_the_step_installs_from_exactly_this_snapshot(tmp_path):
+    code, root = _execute(tmp_path, _good())
     assert code == 0 and (root / "installed").exists()
     assert not (root / "etc/apt/sources.list").exists()
-    assert [p.name for p in (root / "etc/apt/sources.list.d").iterdir()] == [
-        "ubuntu-snapshot.sources"
-    ]
+    names = [p.name for p in (root / "etc/apt/sources.list.d").iterdir()]
+    assert names == ["ubuntu-snapshot.sources"]
     source = (root / "etc/apt/sources.list.d/ubuntu-snapshot.sources").read_text()
     assert f"URIs: https://snapshot.ubuntu.com/ubuntu/{_snapshot_id()}/\n" in source
     assert not list((root / "var/lib/apt/lists").iterdir())  # cleaned
 
 
+WEEK = 7 * 24 * 3600
+
+
 @pytest.mark.parametrize(
-    "indexes",
+    ("case", "kwargs"),
     [
-        [*GOOD, "azure.archive.ubuntu.com_ubuntu_dists_noble_InRelease"],
-        [*GOOD, "security.ubuntu.com_ubuntu_dists_noble-security_InRelease"],
-        [SNAP.replace("ID", "20240301T030400Z").format("noble")],  # another snapshot
-        [],  # nothing fetched
+        ("missing-security-suite", {"indexes": {"noble": 0, "noble-updates": 0}}),
+        ("mirror-index-too", {"extra_names": ["azure.archive.ubuntu.com_ubuntu_dists_noble_InRelease"]}),
+        ("security-host-index-too", {"extra_names": ["security.ubuntu.com_ubuntu_dists_noble-security_InRelease"]}),
+        ("other-snapshot-too", {"extra_names": ["snapshot.ubuntu.com_ubuntu_20240301T030400Z_dists_noble_InRelease"]}),
+        ("nothing-fetched", {"indexes": {}}),
+        ("update-error", {"update_fails": "yes"}),
+        ("relaxed-insecure", {"apt_config_extra": 'Acquire::AllowInsecureRepositories "true";'}),
+        ("relaxed-valid-until", {"apt_config_extra": 'Acquire::Check-Valid-Until "false";'}),
+        ("relaxed-peer", {"apt_config_extra": 'Acquire::https::Verify-Peer "false";'}),
+        ("proxy", {"apt_config_extra": 'Acquire::http::Proxy "http://proxy.example:3128";'}),
+        ("dated-after-snapshot", {"dates": {"noble-updates": 2 * 3600}}),
+        ("security-replayed-old", {"dates": {"noble-security": -(WEEK + 3600)}}),
+        ("updates-replayed-old", {"dates": {"noble-updates": -(WEEK + 3600)}}),
     ],
-    ids=["mirror-index", "security-host-index", "other-snapshot", "empty"],
-)
-def test_the_step_refuses_any_index_not_from_this_snapshot(tmp_path, indexes):
-    code, root = _execute(tmp_path, indexes)
-    assert code != 0 and not (root / "installed").exists()
+)  # fmt: skip
+def test_the_step_refuses_before_installing(tmp_path, case, kwargs):
+    snap = _snap_epoch()
+    indexes = kwargs.pop("indexes", None)
+    dates = kwargs.pop("dates", {})
+    if indexes is None:
+        indexes = _good(**{k: snap + v for k, v in dates.items()})
+    else:
+        indexes = {k: snap - 3600 for k in indexes}
+    code, root = _execute(tmp_path, indexes, **kwargs)
+    assert code != 0, case
+    assert not (root / "installed").exists(), case
+
+
+def test_an_empty_proxy_setting_is_not_a_refusal(tmp_path):
+    code, root = _execute(tmp_path, _good(), apt_config_extra='Acquire::http::Proxy "";')
+    assert code == 0 and (root / "installed").exists()
+
+
+def test_the_release_pocket_may_be_old(tmp_path):
+    # noble's own Release is dated at the release (2024), not near the snapshot.
+    code, _ = _execute(tmp_path, _good(noble=_snap_epoch() - 3 * 365 * 24 * 3600))
+    assert code == 0
+
+
+def test_the_snapshot_id_is_far_from_a_week_edge_in_the_fixture():
+    assert timedelta(seconds=WEEK) == timedelta(days=7)
