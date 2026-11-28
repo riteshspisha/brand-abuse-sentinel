@@ -206,7 +206,8 @@ def _parse_anchor(data: bytes) -> Anchor:
     try:
         text = data.decode("utf-8")
         loaded = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - a SafeLoader
-    except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as e:
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError, ValueError, TypeError,
+            OverflowError) as e:  # e.g. an impossible timestamp: never a raw error  # fmt: skip
         raise _unsafe() from e
     lines = [line for line in text.splitlines() if line.strip()]
     # The sentinel must be the last line, so a write cut short is refused.

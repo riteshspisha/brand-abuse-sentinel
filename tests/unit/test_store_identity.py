@@ -817,3 +817,27 @@ def test_a_malformed_account_name_is_refused(host, account):
 def test_well_formed_account_names_are_still_accepted(host, account):
     host.write_anchor(_anchor_text(host.store, host.config, host.prefix, account=account))
     assert identity.load_anchor().account == account
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '"account": intruder\n',  # the same key, quoted
+        "!!merge x: {account: intruder}\n",  # explicit merge tag
+        "nested: {a: 1, a: 2}\n",  # a duplicate below the top level
+        "nested: {<<: {a: 1}}\n",  # a merge below the top level
+    ],
+    ids=["quoted-duplicate", "explicit-merge-tag", "nested-duplicate", "nested-merge"],
+)
+def test_other_duplicate_and_merge_forms_are_refused(host, extra):
+    lines = _lines(host)
+    host.write_anchor("".join([lines[0], extra, *lines[1:]]))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)
+
+
+@pytest.mark.parametrize("value", ["2026-02-30", "2026-13-01 10:00:00"])
+def test_an_impossible_timestamp_is_unsafe_not_a_raw_error(host, value):
+    lines = _lines(host)
+    lines[1] = f"store_path: {value}\n"
+    host.write_anchor("".join(lines))
+    assert _refused(identity.load_anchor) == ("anchor_unsafe",)

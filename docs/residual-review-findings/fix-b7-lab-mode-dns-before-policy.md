@@ -38,7 +38,7 @@ and every lab-only refusal test.
   fails closed. Pre-existing.
 - **An IP-shaped lab-map key** (pre-existing, configuration only) would make that literal count as a lab host, with the
   literal itself as its address. `config/lab.yaml` has none. **Fixed 2026-11-28** (B7 K19 finding 5): `LabSettings`
-  refuses any key that is not a canonical hostname (lower-case labels, no trailing dot, an alphabetic last label), so
+  refuses any key that is not a canonical hostname (at least two lower-case labels, no trailing dot, an alphabetic last label, at most 253 characters), so
   no address literal in any spelling, upper case or trailing dot can be a key (`tests/unit/test_lab_host_keys.py`,
   failing first). netguard itself is unchanged: with no such key possible, `validate` needs no literal exception.
 - **Other lab-mode network paths are outside this change.** Enrichment is offline in the shipped lab configuration

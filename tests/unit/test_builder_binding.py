@@ -18,7 +18,7 @@ def test_the_build_forces_the_legacy_builder_before_building():
     code = _code()
     forced = re.compile(r"export DOCKER_BUILDKIT=0")
     force = next(i for i, line in enumerate(code) if forced.fullmatch(line))
-    build = next(i for i, line in enumerate(code) if line.startswith("docker build "))
+    build = next(i for i, line in enumerate(code) if " docker build " in f" {line}")
     assert force < build
 
 
@@ -30,3 +30,44 @@ def test_the_build_never_uses_buildx_or_bake():
 def test_the_build_records_the_builder_and_engine():
     text = "\n".join(_code())
     assert "builder: legacy" in text and "{{.Server.Version}}" in text
+
+
+def _log_check_line() -> str:
+    return next(line for line in _code() if "grep -q '^Step 1/'" in line)
+
+
+LEGACY_LOG = """DEPRECATED: The legacy builder is deprecated and will be removed.
+            Install the buildx component to build images with BuildKit:
+Sending build context to Docker daemon  369.2kB
+Step 1/7 : FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd
+Successfully built d4a43226158e
+"""
+BUILDKIT_LOG = """#0 building with "default" instance using docker driver
+#1 [internal] load build definition from Dockerfile.sandbox
+#1 DONE 0.0s
+Step 1/7 : this line alone must not make a BuildKit log pass
+"""
+
+
+def _verdict(tmp_path, log: str) -> int:
+    """Runs the script's own log check: 0 when it would accept the build, 1 when not."""
+    import subprocess
+
+    (tmp_path / "build.log").write_text(log)
+    condition = _log_check_line().removeprefix("if ").removesuffix("; then")
+    script = f"BUILD_TMP={tmp_path}\nif {condition}; then exit 1; fi\nexit 0\n"
+    return subprocess.run(["/bin/sh", "-c", script], check=False).returncode  # noqa: S603
+
+
+def test_the_observed_builder_check_accepts_a_legacy_log(tmp_path):
+    assert _verdict(tmp_path, LEGACY_LOG) == 0
+
+
+def test_the_observed_builder_check_refuses_a_buildkit_log(tmp_path):
+    assert _verdict(tmp_path, BUILDKIT_LOG) == 1
+
+
+def test_the_build_uses_an_empty_client_configuration_and_a_known_engine():
+    text = "\n".join(_code())
+    assert "DOCKER_CONFIG=$BUILD_TMP docker build" in text
+    assert '[ -z "$ENGINE" ]' in text

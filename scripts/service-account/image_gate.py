@@ -481,13 +481,15 @@ def cmd_verify(a, report: dict) -> None:
             if child is None:
                 raise
             # Stop it the way it cleans up (SIGTERM removes its measurement container),
-            # and only then kill it.
-            child.terminate()
-            try:
-                child.wait(timeout=VERIFY_GRACE)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+            # and only then kill it. Signals are held, so a second one cannot cut the
+            # grace period (and the container cleanup) short.
+            with common.signals_held():
+                child.terminate()
+                try:
+                    child.wait(timeout=VERIFY_GRACE)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=VERIFY_GRACE)
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise Failed("verify_timeout", "the verifier did not finish") from None
             raise

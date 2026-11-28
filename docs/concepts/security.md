@@ -195,7 +195,9 @@ marker. Every refusal exits 2 with
   install prefix, names the account, the store path, the approved configuration and the
   install prefix. It is believed only if every directory from `/` down and the file
   itself are root-owned and not writable by others, the file is a single regular file
-  of at most 64 KiB, and it ends with `complete: true`. Otherwise every store command on
+  of at most 64 KiB, and it ends with `complete: true`. Its keys appear once each, in
+  order (a repeated or YAML merge key is refused), and the account is a plain account
+  name (no newline or whitespace). Otherwise every store command on
   the host refuses (`anchor_unsafe`). Installed code on a host with no anchor refuses
   every store command (`anchor_missing`); a checkout falls back to the marker.
 - **Classification.** A data directory at, under or above the anchor's store path is

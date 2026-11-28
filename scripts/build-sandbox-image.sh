@@ -52,7 +52,30 @@ EOF
 # it would copy the checkout's absolute path into an image layer.
 sh scripts/uv-export-locked.sh . --no-dev --extra sandbox --no-emit-project --no-header \
     --format requirements-txt --output-file docker/dist/requirements.txt >/dev/null
-echo "builder: legacy (DOCKER_BUILDKIT=0), engine $(docker version --format '{{.Server.Version}}')"
-docker build --file docker/Dockerfile.sandbox --tag "$TAG" docker
+ENGINE=$(docker version --format '{{.Server.Version}}')
+if [ -z "$ENGINE" ]; then
+    echo "refusing to build: the engine version is unknown" >&2
+    exit 1
+fi
+# An empty client configuration: no `builder` alias (docker buildx install) can redirect
+# `docker build` to BuildKit, and no credential helper or proxy setting applies. The base
+# images are public. The log is checked for the legacy builder's own step lines, so the
+# record states the builder that ran, not the one requested.
+BUILD_TMP=$(mktemp -d)
+trap 'rm -rf "$BUILD_TMP"' EXIT
+printf '{}\n' > "$BUILD_TMP/config.json"
+if ! DOCKER_CONFIG=$BUILD_TMP docker build --file docker/Dockerfile.sandbox --tag "$TAG" docker \
+        > "$BUILD_TMP/build.log" 2>&1; then
+    cat "$BUILD_TMP/build.log"
+    exit 1
+fi
+cat "$BUILD_TMP/build.log"
+# Legacy: "Step 1/N : ..." lines. BuildKit: "#N [..." progress lines. (The legacy builder's
+# own deprecation notice names BuildKit, so the word itself is no signal.)
+if ! grep -q '^Step 1/' "$BUILD_TMP/build.log" || grep -Eq '^#[0-9]+ \[' "$BUILD_TMP/build.log"; then
+    echo "refusing the build: the log does not show the legacy builder" >&2
+    exit 1
+fi
+echo "builder: legacy (observed; DOCKER_BUILDKIT=0, empty client configuration), engine $ENGINE"
 rm -rf docker/dist
 docker image inspect --format 'built {{.Id}} ({{.Size}} bytes)' "$TAG"

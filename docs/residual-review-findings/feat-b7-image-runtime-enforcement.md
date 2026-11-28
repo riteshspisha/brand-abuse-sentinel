@@ -71,9 +71,9 @@ U13c's review found that enforcing compared only the configured `sandbox.image` 
   the rest of `run` alive with sandbox stages disabled. The error text is not kept, so
   diagnosing one needs a reproduction.
 - **Root** is refused by the CLI and by the account checks, not by this step.
-- **Selection and reader limits carry over**, including the two open anchor-parser
-  findings (duplicate keys; a trailing newline in the account). They stay open for triage
-  before U3/U4 release acceptance.
+- **Selection and reader limits carry over.** The two anchor-parser findings (duplicate
+  keys; a trailing newline in the account) were fixed on 2026-11-28 (K19 findings 1 and 2;
+  [approval reader page](feat-b7-image-approval-reader.md#pre-existing-anchor-findings-fixed-2026-11-28)).
 
 ## Verification (development only, 2026-11-23)
 

@@ -1258,3 +1258,49 @@ def test_a_signal_on_leaving_the_verifier_spawn_still_stops_the_verifier(
     [pid] = started
     wait_for(lambda: not alive(pid), timeout=10)
     assert (env.tmp / "verifier.json.term").exists()  # stopped with SIGTERM first
+
+
+def test_a_second_signal_during_the_verifier_grace_cannot_cut_its_cleanup(
+    env, as_program, monkeypatch
+):
+    # After a timeout the verifier gets SIGTERM and a grace period to remove its
+    # measurement container; a signal arriving meanwhile must not end that early.
+    from tests.unit.test_image_gate import g5a_report
+
+    monkeypatch.setattr(env.gate, "VERIFY_TIMEOUT", 1.5)  # the verifier is up by then
+    prefix = env.tmp / "install"
+    verifier = prefix / "src" / "scripts" / "service-account" / "image_manifest.py"
+    verifier.parent.mkdir(parents=True)
+    done = env.tmp / "cleanup.done"
+    verifier.write_text(
+        "import signal, sys, time\n"
+        "def term(*_):\n"
+        "    time.sleep(1.5)  # removing its container\n"
+        f"    open({str(done)!r}, 'w').close()\n"
+        "    sys.exit(143)\n"
+        "signal.signal(signal.SIGTERM, term)\n"
+        "time.sleep(30)\n"
+    )
+    json.loads(g5a_report(env.tmp).read_text())
+    # From another process: a thread of this one would receive the signal itself (the
+    # mask is per thread; the tools are single-threaded programs).
+    sender = subprocess.Popen(["/bin/sh", "-c", f"sleep 2; kill -TERM {os.getpid()}"])  # noqa: S603
+    try:
+        argv = ["verify", "--host", "unix:///run/x.sock", "--expect-id", B7]
+        out = str(env.tmp / "out.json")
+        code = env.gate.main([*argv, "--report", out, "--prefix", str(prefix)])
+    finally:
+        sender.wait(timeout=10)
+    assert done.exists(), "the verifier's cleanup was cut short"
+    assert code in (env.gate.EXIT_FAILED, env.gate.EXIT_INTERRUPTED)
+
+
+def test_a_verifier_that_cannot_start_is_named(env, monkeypatch, capsys):
+    def fail(*_a, **_k):
+        raise OSError(2, "No such file")
+
+    monkeypatch.setattr(env.gate.subprocess, "Popen", fail)
+    argv = ["verify", "--host", "unix:///run/x.sock", "--expect-id", B7]
+    code = env.gate.main([*argv, "--report", str(env.tmp / "o.json"), "--prefix", str(env.tmp)])
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (code, report["reason"]) == (env.gate.EXIT_FAILED, "verifier_unavailable")

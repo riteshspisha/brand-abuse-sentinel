@@ -131,13 +131,16 @@ repeating steps 4-9.
    ```
 
    The image is built with Docker's **legacy builder**, forced by the script
-   (`DOCKER_BUILDKIT=0`; B7 decision K18, option A), which prints `builder: legacy` and the
+   (`DOCKER_BUILDKIT=0` and an empty client configuration, so no `builder` alias applies;
+   B7 decision K18, option A). The script refuses the build unless its log shows the
+   legacy builder's step lines, then prints `builder: legacy (observed ...)` and the
    engine version. It ignores the Dockerfile's `# syntax=` front end; a BuildKit builder
    would change the archive shape and needs its own characterization (post-B7). The
    Ubuntu packages the Dockerfile installs are not pinned: they come from the base image's
    configured, signed archive at build time, so a later build may install other versions,
-   and the image ID is not reproducible from the commit alone. The build record keeps the
-   installed package versions; that identifies, not reproduces, what was installed.
+   and the image ID is not reproducible from the commit alone. The build script does not
+   record them: the release build record (U3) must keep the installed package list and the
+   apt logs from the image, which identifies, not reproduces, what was installed.
    The build script prints `wheel source: <commit>`, the image wheel's sha256 and
    `Generator: hatchling 1.32.4`, the pinned backend
    ([Reproducible wheels](../development/testing.md#reproducible-wheels)), and refuses

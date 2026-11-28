@@ -37,3 +37,10 @@ def test_canonical_hostnames_are_accepted(key):
 def test_the_shipped_lab_configuration_still_loads():
     config = load_config(REPO / "config" / "lab.yaml")
     assert config.net.lab.enabled and config.net.lab.hosts
+
+
+def test_a_hostname_longer_than_253_characters_is_refused():
+    key = ".".join(["a" * 60] * 5) + ".test"  # valid labels, too long overall
+    assert len(key) > 253
+    with pytest.raises(ValidationError):
+        LabSettings(enabled=True, hosts={key: ADDR})
