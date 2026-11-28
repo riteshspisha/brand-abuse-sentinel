@@ -225,6 +225,34 @@ uv run pytest -m lab                       # needs the image; brings the lab up
 The Docker suites skip (and say why) when the rootless runtime or the sandbox
 image is missing; a skipped run is not a verification.
 
+## Ubuntu package snapshot
+
+The image's Ubuntu packages (`tesseract-ocr`, `tesseract-ocr-eng`, `python3-venv` and
+their dependencies) come only from one dated snapshot of the Ubuntu archive
+(`ARG UBUNTU_SNAPSHOT` in `docker/Dockerfile.sandbox`; B7 K19 finding 3, option C). The
+Dockerfile removes the base image's own sources and writes a single deb822 source,
+`https://snapshot.ubuntu.com/ubuntu/<ID>/`, suites `noble noble-updates noble-security`,
+components `main universe`, signed by `/usr/share/keyrings/ubuntu-archive-keyring.gpg`.
+Signature and metadata checks are APT's defaults: nothing is marked trusted and no
+validity check is relaxed, so a missing snapshot, a bad signature or expired metadata
+fails the build, and no mutable repository remains to fall back to. After
+`apt-get update` the build fails unless every downloaded index is this snapshot's.
+
+What this gives: the same base image and snapshot ID select the same package versions.
+What it does not: bit-for-bit reproducibility (layer timestamps, the base image's own
+contents), or any security fix published after the snapshot time.
+
+**Refresh and vulnerability review.** The snapshot is an input like the base image
+digest:
+- review the installed packages against Ubuntu Security Notices for noble at least once a
+  month, and whenever a notice names one of them or their dependencies;
+- to refresh, set `UBUNTU_SNAPSHOT` to a recent full timestamp (UTC,
+  `YYYYMMDDTHHMMSSZ`, after the fixes needed), in its own reviewed commit;
+- a new snapshot is a material change to the archive-producing environment: build,
+  recharacterize the archive and record the installed package list, then re-run the
+  checks that depend on the image (U10's verifier, SP3, the filter's representative load)
+  before the new image is relied on.
+
 ## Verification record (2026-10-09, development host)
 
 Rootless Docker 29.8 (rootlesskit 3.2.0, slirp4netns 1.3.6), cgroup v2 with

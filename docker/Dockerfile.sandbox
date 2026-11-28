@@ -5,9 +5,29 @@
 # hash-pinned requirements file exported from uv.lock).
 FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0
 
-RUN apt-get update \
+# Ubuntu packages only from one dated, signed snapshot of the archive (B7 K19 finding 3,
+# option C). The base image's sources (a cloud mirror and the security host, both mutable)
+# are removed; the one source is the snapshot, verified with the Ubuntu archive keyring as
+# any archive is (nothing is marked trusted, no validity check is relaxed). A missing
+# snapshot, a bad signature or expired metadata fails the build. After the update the
+# build refuses unless every index came from this snapshot. This pins the package set for
+# this base image; it does not make the image bit-for-bit reproducible.
+# Refresh: docs/runbooks/sandbox.md, "Ubuntu package snapshot".
+ARG UBUNTU_SNAPSHOT=20261128T000000Z
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+    && printf '%s\n' \
+        'Types: deb' \
+        "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/" \
+        'Suites: noble noble-updates noble-security' \
+        'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+        > /etc/apt/sources.list.d/ubuntu-snapshot.sources \
+    && apt-get update \
+    && ls /var/lib/apt/lists | grep -E '_(In)?Release$' > /tmp/apt-indexes \
+    && test -s /tmp/apt-indexes \
+    && ! grep -v "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_dists_" /tmp/apt-indexes \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-indexes
 
 COPY dist/ /tmp/dist/
 # Every dependency, Playwright included, is installed from hash-pinned

@@ -136,11 +136,10 @@ repeating steps 4-9.
    legacy builder's step lines, then prints `builder: legacy (observed ...)` and the
    engine version. It ignores the Dockerfile's `# syntax=` front end; a BuildKit builder
    would change the archive shape and needs its own characterization (post-B7). The
-   Ubuntu packages the Dockerfile installs are not pinned: they come from the base image's
-   configured, signed archive at build time, so a later build may install other versions,
-   and the image ID is not reproducible from the commit alone. The build script does not
-   record them: the release build record (U3) must keep the installed package list and the
-   apt logs from the image, which identifies, not reproduces, what was installed.
+   Ubuntu packages come only from the dated, signed archive snapshot the Dockerfile names
+   ([Ubuntu package snapshot](sandbox.md#ubuntu-package-snapshot)), so the same base and
+   snapshot select the same versions; the image is still not bit-for-bit reproducible.
+   The release build record (U3) keeps the installed package list and the apt logs.
    The build script prints `wheel source: <commit>`, the image wheel's sha256 and
    `Generator: hatchling 1.32.4`, the pinned backend
    ([Reproducible wheels](../development/testing.md#reproducible-wheels)), and refuses
