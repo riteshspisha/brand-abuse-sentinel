@@ -296,6 +296,18 @@ Sandbox image `brandsentinel-sandbox:local`, 3.97 GB.
 
 ## Residual risks
 
+- **A known dependency conflict in the image (B7 K19 finding 4, retained for B7).** The
+  Playwright base image installs `virtualenv` 21.7.8 into the system site-packages
+  (`/usr/local/lib/python3.12/dist-packages`) to build its own `/ms-playwright-agent`
+  environment. The image's venv is created with `--system-site-packages` (a contract the
+  U10 verifier models), so it sees that package, while it installs the hash-pinned
+  `filelock` 4.0.12 that `tldextract` needs from `uv.lock`; `virtualenv` declares
+  `filelock<4`, and pip reports the conflict at build time. BrandSentinel never imports or
+  runs `virtualenv` (a unit test checks the source), and the venv's own site-packages come
+  first on its path. The integrated gate checks, inside the built image, the installed
+  `filelock` version and location, BrandSentinel's import paths, and `pip check`: exactly
+  this one conflict is expected, and any other is a STOP. Removing
+  `--system-site-packages` is post-B7 hardening (it changes the verifier's contract).
 - The orchestrator parses untrusted HTML with a C-backed parser outside the
   sandbox (accepted in the plan; moving parsing into the sandbox is deferred).
 - Containers share the host kernel; rootless mode limits the blast radius of an
