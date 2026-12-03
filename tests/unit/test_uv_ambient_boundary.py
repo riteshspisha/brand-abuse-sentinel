@@ -446,5 +446,10 @@ def test_both_wheel_paths_run_the_same_wrapped_build():
         i = call.index("--out-dir")
         return call[:i] + call[i + 2 :]
 
-    assert build(IMAGE_SCRIPT) == build(INSTALL_SCRIPT)
+    # install.sh also names the interpreter it installed (--python "$PY", see
+    # test_build_backend_pin.py); exactly that pair, and nothing else, may differ.
+    install = build(INSTALL_SCRIPT)
+    i = install.index("--python")
+    assert install[i + 1] == "$PY" and install.count("--python") == 1
+    assert build(IMAGE_SCRIPT) == install[:i] + install[i + 2 :]
     assert build(IMAGE_SCRIPT)[:3] == ["build", "--no-config", "--wheel"]
