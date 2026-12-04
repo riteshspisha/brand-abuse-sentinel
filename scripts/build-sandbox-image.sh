@@ -20,6 +20,18 @@ scripts/check-disk-budget.sh
 
 rm -rf docker/dist
 mkdir -p docker/dist
+chmod 0755 docker/dist   # COPY keeps it: readable in the image whatever the umask
+# The image's Ubuntu packages come from a verified local copy of the snapshot files
+# (docker/ubuntu-snapshot.lock; B7 U13), never from a network during the build. The cache is
+# the operator's, filled once with `scripts/ubuntu-snapshot-cache.py fetch <dir>`. Staging
+# refuses a cache that is not exactly the lock or whose chain to the InRelease files does not
+# hold, before Docker runs; the Dockerfile checks the staged copy again and APT verifies the
+# signatures and hashes.
+if [ -z "${UBUNTU_SNAPSHOT_CACHE:-}" ]; then
+    echo "refusing to build: UBUNTU_SNAPSHOT_CACHE (the verified Ubuntu snapshot cache) is not set" >&2
+    exit 1
+fi
+python3 -I scripts/ubuntu-snapshot-cache.py stage "$UBUNTU_SNAPSHOT_CACHE" docker/dist/apt-snapshot
 # The same pinned, hash-checked build backend as install.sh (B7 U11), so the image
 # wheel and the installed wheel are byte-equal. A missing or mismatched backend fails.
 # uv-clean.sh runs uv without the caller's uv, Python or backend settings (B7 U10): none

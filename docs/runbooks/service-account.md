@@ -124,7 +124,7 @@ repeating steps 4-9.
 1. Build the image from the commit and record its identity (developer):
 
    ```sh
-   $ scripts/build-sandbox-image.sh
+   $ UBUNTU_SNAPSHOT_CACHE=<verified cache dir> scripts/build-sandbox-image.sh
    $ uv run python scripts/service-account/image_manifest.py --profile release \
        --docker-host unix://$XDG_RUNTIME_DIR/docker.sock --source . \
        --wheel <release wheel> --expect-wheel-sha256 <image wheel sha256 printed by the build>
@@ -136,9 +136,11 @@ repeating steps 4-9.
    legacy builder's step lines, then prints `builder: legacy (observed ...)` and the
    engine version. It ignores the Dockerfile's `# syntax=` front end; a BuildKit builder
    would change the archive shape and needs its own characterization (post-B7). The
-   Ubuntu packages come only from the dated, signed archive snapshot the Dockerfile names
-   ([Ubuntu package snapshot](sandbox.md#ubuntu-package-snapshot)), so the same base and
-   snapshot select the same versions; the image is still not bit-for-bit reproducible.
+   Ubuntu packages come only from the dated, signed archive snapshot the Dockerfile names,
+   read from a verified local copy of exactly the locked files, never from a network during
+   the build ([Ubuntu package snapshot](sandbox.md#ubuntu-package-snapshot)), so the same
+   base and snapshot select the same versions; the image is still not bit-for-bit
+   reproducible.
    The build script does not record them: the release build record (U3) must keep the
    installed package list and the apt logs.
    The build script prints `wheel source: <commit>`, the image wheel's sha256 and

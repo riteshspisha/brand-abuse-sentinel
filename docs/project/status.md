@@ -120,7 +120,11 @@ and Compose; no real daemon has run it. It is an accident control within the acc
 and its post-start check is detection, not prevention
 ([residual findings](../residual-review-findings/feat-b7-compose-gate.md)). U13's
 integrated real-daemon gate, including `docker or security` and the lab Compose path, has
-not run.
+not run. The image build now reads its Ubuntu packages from a verified local copy of the
+pinned snapshot files (`scripts/ubuntu-snapshot-cache.py`,
+[Ubuntu package snapshot](../runbooks/sandbox.md#ubuntu-package-snapshot)): tested offline
+with unit tests and against real APT on a scratch Ubuntu root with no network; no Docker
+build has used it yet.
 
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are

@@ -1,51 +1,75 @@
 # syntax=docker/dockerfile:1
 # The one sandbox image (KTD12). Roles by command: the egress proxy (M4), the
 # media worker (M6) and the browser worker (M7). Build it with
-# scripts/build-sandbox-image.sh, which supplies dist/ (the project wheel and a
-# hash-pinned requirements file exported from uv.lock).
+# scripts/build-sandbox-image.sh, which supplies dist/ (the project wheel, a
+# hash-pinned requirements file exported from uv.lock, and the verified Ubuntu snapshot copy).
 FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0
 
+# Build inputs, staged by scripts/build-sandbox-image.sh: the project wheel, the hash-pinned
+# requirements exported from uv.lock, and apt-snapshot/, the verified local copy of the Ubuntu
+# snapshot files below. Copied before the snapshot ARG, so the APT step directly follows it.
+COPY dist/ /tmp/dist/
+
 # Ubuntu packages only from one dated, signed snapshot of the archive (B7 K19 finding 3,
-# option C). The base image's sources (a cloud mirror and the security host, both mutable)
-# are removed; the one source is the snapshot, verified with the Ubuntu archive keyring as
-# any archive is (nothing is marked trusted, no check is relaxed). The step refuses:
+# option C), read from a verified local copy of exactly the files the build needs (B7 U13,
+# 2026-12-04: the snapshot service failed builds with HTTP 5xx). The base image's sources (a
+# cloud mirror and the security host, both mutable) are removed; the one source is the copy,
+# a file: URI, verified with the Ubuntu archive keyring as any archive is (nothing is marked
+# trusted, no check is relaxed, nothing is fetched from a network). The step refuses:
+# - a copy that is not exactly docker/ubuntu-snapshot.lock (pinned here by its sha256): a
+#   missing, changed, extra or non-regular file;
 # - a base APT configuration that relaxes verification or sets a proxy;
 # - any update error (--error-on=any), so a suite cannot drop out silently;
 # - any index set other than exactly this snapshot's noble, noble-updates, noble-security;
 # - an InRelease dated after the snapshot, or (updates, security) more than 7 days before
 #   it: a replayed older signed index is refused (Ubuntu's Release files carry no
-#   Valid-Until, so APT alone would accept one).
+#   Valid-Until, so APT alone would accept one);
+# - a package URI outside the copy.
 # This pins the package set for this base image; it is not bit-for-bit reproducibility.
 # Refresh: docs/runbooks/sandbox.md, "Ubuntu package snapshot".
 ARG UBUNTU_SNAPSHOT=20261128T000000Z
-RUN set -eu; S="$UBUNTU_SNAPSHOT"; L=/var/lib/apt/lists; \
+RUN set -eu; S="$UBUNTU_SNAPSHOT"; L=/var/lib/apt/lists; M=/tmp/dist/apt-snapshot; \
+    LOCK_SHA256=2a1ec0fea8aa0a95f4ffedd7e2baced5fd7d2d450c8eb9150b4b3c42d388cd97; \
+    if [ "$(sha256sum < "$M/ubuntu-snapshot.lock" | cut -d' ' -f1)" != "$LOCK_SHA256" ]; then \
+        echo "refusing: the snapshot copy's lock is not the pinned one" >&2; exit 1; fi; \
+    if ! (cd "$M" && sha256sum --check --strict --quiet ubuntu-snapshot.lock); then \
+        echo "refusing: a file of the snapshot copy is missing or changed" >&2; exit 1; fi; \
+    (cd "$M" && find . ! -type d ! -type f) > /tmp/apt-copy-other; \
+    (cd "$M" && find "ubuntu/$S" -type f | LC_ALL=C sort) > /tmp/apt-copy-files; \
+    awk '{print $2}' "$M/ubuntu-snapshot.lock" | LC_ALL=C sort > /tmp/apt-copy-locked; \
+    if [ -s /tmp/apt-copy-other ] || ! cmp -s /tmp/apt-copy-files /tmp/apt-copy-locked \
+        || [ "$(cd "$M" && find . -type f | wc -l)" -ne "$(($(wc -l < /tmp/apt-copy-locked) + 1))" ]; then \
+        echo "refusing: the snapshot copy is not exactly the locked file set" >&2; exit 1; fi; \
     if apt-config dump | grep -iqE '(AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories|AllowUnauthenticated|Trusted) "(1|true|yes)"|(Check-Valid-Until|Check-Date|Verify-Peer|Verify-Host) "(0|false|no)"|::Proxy "[^"]'; then \
         echo "refusing: the base image's APT configuration relaxes verification or sets a proxy" >&2; exit 1; fi; \
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
     printf '%s\n' \
         'Types: deb' \
-        "URIs: https://snapshot.ubuntu.com/ubuntu/${S}/" \
+        "URIs: file:$M/ubuntu/${S}/" \
         'Suites: noble noble-updates noble-security' \
         'Components: main universe' \
         'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
         > /etc/apt/sources.list.d/ubuntu-snapshot.sources; \
     apt-get update --error-on=any; \
     { ls "$L" | grep -E '_(In)?Release$' || true; } | LC_ALL=C sort > /tmp/apt-indexes; \
-    printf 'snapshot.ubuntu.com_ubuntu_%s_dists_%s_InRelease\n' "$S" noble "$S" noble-security "$S" noble-updates \
+    printf '_tmp_dist_apt-snapshot_ubuntu_%s_dists_%s_InRelease\n' "$S" noble "$S" noble-security "$S" noble-updates \
         | LC_ALL=C sort > /tmp/apt-expected; \
     if ! cmp -s /tmp/apt-indexes /tmp/apt-expected; then \
         echo "refusing: the APT indexes are not exactly this snapshot's" >&2; cat /tmp/apt-indexes >&2; exit 1; fi; \
     snap=$(date -u -d "$(echo "$S" | sed -E 's/^(....)(..)(..)T(..)(..)(..)Z$/\1-\2-\3 \4:\5:\6 UTC/')" +%s); \
     for suite in noble noble-updates noble-security; do \
-        t=$(date -u -d "$(sed -n 's/^Date: //p' "$L/snapshot.ubuntu.com_ubuntu_${S}_dists_${suite}_InRelease" | head -1)" +%s); \
+        t=$(date -u -d "$(sed -n 's/^Date: //p' "$L/_tmp_dist_apt-snapshot_ubuntu_${S}_dists_${suite}_InRelease" | head -1)" +%s); \
         if [ "$t" -gt $((snap + 3600)) ]; then echo "refusing: $suite is dated after the snapshot" >&2; exit 1; fi; \
         if [ "$suite" != noble ] && [ "$t" -lt $((snap - 604800)) ]; then \
             echo "refusing: $suite is dated more than 7 days before the snapshot" >&2; exit 1; fi; \
     done; \
+    apt-get install --print-uris -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv \
+        > /tmp/apt-uris; \
+    if grep -v "^'file:$M/ubuntu/$S/pool/" /tmp/apt-uris | grep -q .; then \
+        echo "refusing: a package URI is outside the snapshot copy" >&2; cat /tmp/apt-uris >&2; exit 1; fi; \
     apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv; \
-    rm -rf /var/lib/apt/lists/* /tmp/apt-indexes /tmp/apt-expected
+    rm -rf /var/lib/apt/lists/* /tmp/apt-indexes /tmp/apt-expected /tmp/apt-uris /tmp/apt-copy-* "$M"
 
-COPY dist/ /tmp/dist/
 # Every dependency, Playwright included, is installed from hash-pinned
 # requirements. The base image provides the Chromium build Playwright 1.63.0
 # drives (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright), but not the Python package.

@@ -71,3 +71,35 @@ def test_the_build_uses_an_empty_client_configuration_and_a_known_engine():
     text = "\n".join(_code())
     assert "DOCKER_CONFIG=$BUILD_TMP docker build" in text
     assert '[ -z "$ENGINE" ]' in text
+
+
+# B7 U13 (2026-12-04): the APT step reads a verified local copy of the snapshot files, staged
+# here from the operator's cache before Docker runs; the build never fetches Ubuntu packages.
+
+
+def test_the_verified_snapshot_copy_is_staged_before_the_build():
+    code = _code()
+    stage = next(i for i, ln in enumerate(code) if "ubuntu-snapshot-cache.py stage" in ln)
+    build = next(i for i, ln in enumerate(code) if " docker build " in f" {ln}")
+    assert stage < build
+    assert code[stage].split() == [
+        "python3", "-I", "scripts/ubuntu-snapshot-cache.py", "stage",
+        '"$UBUNTU_SNAPSHOT_CACHE"', "docker/dist/apt-snapshot",
+    ]  # fmt: skip
+
+
+def test_the_build_refuses_without_a_snapshot_cache(tmp_path):
+    import subprocess
+
+    text = SCRIPT.read_text()
+    start = text.index('if [ -z "${UBUNTU_SNAPSHOT_CACHE:-}" ]; then')
+    check = text[start : text.index("\nfi\n", start) + 4] + "exit 0\n"
+    for value in (None, "", str(tmp_path)):
+        env = {"PATH": "/usr/bin:/bin"} | (
+            {} if value is None else {"UBUNTU_SNAPSHOT_CACHE": value}
+        )
+        done = subprocess.run(["/bin/sh", "-c", check], env=env, capture_output=True, text=True)  # noqa: S603
+        if value:
+            assert done.returncode == 0
+        else:
+            assert done.returncode == 1 and "UBUNTU_SNAPSHOT_CACHE" in done.stderr

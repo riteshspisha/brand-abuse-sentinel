@@ -1,7 +1,9 @@
 # BrandSentinel milestone demos
 
 These are records of each milestone. Commands that open a store now need `-c`,
-`$BRANDSENTINEL_CONFIG` or `$BRANDSENTINEL_DATA_DIR`.
+`$BRANDSENTINEL_CONFIG` or `$BRANDSENTINEL_DATA_DIR`. The image build now also needs
+`UBUNTU_SNAPSHOT_CACHE`, the verified Ubuntu snapshot cache
+([Ubuntu package snapshot](sandbox.md#ubuntu-package-snapshot)).
 
 ## M1 - Registry and matching (2026-10-09)
 
