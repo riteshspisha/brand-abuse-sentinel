@@ -49,7 +49,13 @@ public file in the repository. In outline:
 through the Compose wrapper
 ([`compose_gate.py`](../../scripts/service-account/compose_gate.py), B7 U13c; in the
 repository, not promoted), which starts the proxies by the approved and activated image
-ID and fails on a failed lab stop. That itself is a privileged action needing approval.
+ID and fails on a failed lab stop. Since U13 P-1 the wrapper:
+- has Compose create only, then starts exactly the container IDs it has checked;
+- on enforced starts and `recover`, passes the image lock to every process it starts;
+- recovers after an abnormal end, with a `recover` action
+  ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
+
+That itself is a privileged action needing approval.
 The sealed kit carries `image_common.py` (shared by `image_gate.py` and the wrapper)
 beside them; its hash belongs in the build record with theirs.
 

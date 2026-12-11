@@ -104,10 +104,25 @@ Each job is a fresh container, created with:
 Implemented in the repository for B7 U14 (KTD12, option C); **not released or
 promoted**. Compose starts the proxies through the wrapper
 (`scripts/service-account/compose_gate.py`, B7 U13c, in the repository and not promoted),
-by the approved and activated ID; the Compose files cannot start them without it. This is
-an accident control within the account: a hand-set variable, `docker tag` or `docker run`
+by the approved and activated ID; the Compose files cannot start them without it. Since
+U13 P-1 (development-tested offline only):
+- Compose only creates. The wrapper starts exactly the container IDs it has checked
+  (proxies against the record, the lab's `lab-web` against its pinned image), so a
+  create that a killed earlier operation's daemon work completes late is never started
+  by a wrapped start.
+- On enforced starts and `recover`, the image lock is held by every process the wrapper
+  starts until the last one ends (development starts and `stop`, `down`, `ps` and `logs`
+  take no lock).
+- After an abnormal end, the next start first waits for the stack to go quiet, then
+  removes containers that are not on the record's ID.
+
+The lock cannot cover work the daemon has already accepted. A start requested before an
+approval is withdrawn can still complete after the withdrawal. Whether that counts
+under "no mid-run revocation" is an open owner decision. This is an accident control
+within the account: a hand-set variable, `docker tag`, `docker run` or `docker start`
 bypasses it, and its post-start check is detection, not prevention
-([residual findings](../residual-review-findings/feat-b7-compose-gate.md)).
+([residual findings](../residual-review-findings/feat-b7-compose-gate.md),
+[U13 P-1](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
 
 - **One resolution per run.** The runtime preflight (`prepare_runtime`) resolves
   `sandbox.image` to its full ID once. The runner it returns creates every container by

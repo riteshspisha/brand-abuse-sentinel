@@ -2,6 +2,14 @@
 
 These are the known limits of `scripts/service-account/compose_gate.py`, the third part of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("Compose (F6)", KTD12, invariant I-IMG), and of the call-site changes that go with it: `docker/compose.yaml`, `docker/lab.compose.yaml`, `scripts/service-account/validate.sh`, `tests/docker_support.py` and the two direct test starts.
 
+**Superseded in part by [U13 P-1](fix-b7-u13-compose-lock-and-start.md) (2026-12-09):**
+- `up` runs Compose as `up --no-start`, and the wrapper starts verified container IDs.
+- `start` and `restart` no longer run Compose.
+- The lock spans every child.
+- A recovery marker and a `recover` action were added.
+
+The table below describes U13c as reviewed.
+
 **Status: development-tested offline only, with a stubbed Docker and Compose.** Nothing here is installed in production. No real daemon or Compose plugin has run the wrapper or the changed Compose files. Acceptance is U13's integrated real-daemon gate on its final head (including `docker or security` and the lab Compose path with zero skips), then U3 and the promotion gates.
 
 ## What it does

@@ -118,7 +118,14 @@ proxies only by the approved and activated image ID, with the test starts and
 `validate.sh` going through it, is development-tested offline only with a stubbed Docker
 and Compose; no real daemon has run it. It is an accident control within the account,
 and its post-start check is detection, not prevention
-([residual findings](../residual-review-findings/feat-b7-compose-gate.md)). U13's
+([residual findings](../residual-review-findings/feat-b7-compose-gate.md)). The U13 P-1
+correction, on a feature branch and development-tested offline only, does three things:
+- Compose only creates, and the wrapper starts verified container IDs;
+- on enforced starts and `recover`, the image lock spans every process the wrapper starts;
+- the next start recovers after an abnormal end.
+
+Its real-daemon test needs a separate authorization
+([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)). U13's
 integrated real-daemon gate, including `docker or security` and the lab Compose path, has
 not run. The image build now reads its Ubuntu packages from a verified local copy of the
 pinned snapshot files (`scripts/ubuntu-snapshot-cache.py`,

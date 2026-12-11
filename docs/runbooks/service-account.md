@@ -330,7 +330,7 @@ repeating steps 4-9.
    # as-account /opt/brandsentinel/venv/bin/python -I -B \
        /opt/brandsentinel/src/scripts/service-account/compose_gate.py \
        --host unix:///run/user/<uid>/docker.sock --stack sandbox \
-       --config /opt/brandsentinel/etc/service.yaml up            # or: start, restart
+       --config /opt/brandsentinel/etc/service.yaml up            # or: start, restart, recover
    # as-account /opt/brandsentinel/venv/bin/python -I -B \
        /opt/brandsentinel/src/scripts/service-account/compose_gate.py \
        --host unix:///run/user/<uid>/docker.sock --stack lab stop  # or: down, ps, logs
@@ -340,11 +340,45 @@ repeating steps 4-9.
    required variable `BS_SANDBOX_IMAGE`, so a plain `docker compose up` cannot start them.
    A start (`up`, `start`, `restart`) takes the explicit configuration, and as the
    account takes the image lock, reads the record, and requires `:local` and
-   `sandbox.image` to resolve to the record's ID; it passes only that ID. `start` and
-   `restart` are refused if an existing proxy container is on another ID (use `up`,
-   which recreates). After Compose returns it re-reads the record and removes any
-   sandbox-image container that runs another ID (the run then fails: containment, after
-   the fact). `stop`, `down`, `ps` and `logs` need no configuration, no record and no
+   `sandbox.image` to resolve to the record's ID; it passes only that ID. Compose only
+   creates (`up --no-start`); the wrapper then checks every proxy container against
+   the ID and starts exactly the container IDs it checked (`start` and `restart` do not
+   run Compose). A proxy container on another ID, or a missing one, refuses `start` and
+   `restart` (use `up`, which recreates) and is never started by `up`. Afterwards it
+   re-reads the record and removes any sandbox-image container that runs another ID
+   (the run then fails: containment, after the fact). The lab's `lab-web` must be present
+   and on the image its Compose file pins, or `start`/`restart` refuse. On enforced starts
+   and `recover`, every process the wrapper starts holds the image lock until it ends
+   (U13 P-1).
+
+   **After an abnormal end** (a killed, interrupted or failed start), the wrapper leaves
+   `/run/user/<uid>/brandsentinel/compose-<stack>.intent`. The next start, or
+   `recover`, first waits until the stack has been quiet for 2 s (at most 60 s), then
+   removes every proxy container not on the record's ID, before its own checks; only a
+   clean end removes the marker. A failed start, or one refused by a container check,
+   also leaves it, so the next start recovers first. `settle_failed`, `settle_timeout`
+   or `recovery_failed` (exit 4) leave the marker: find the cause, then run `recover`
+   (it writes a marker first, so a failed `recover` is retried by the next start, and it
+   only removes proxy containers not on the record's ID, so it is safe at any time). A
+   recovery holds the lock while it settles (at most about 60 s plus one event query).
+   `marker: clear_failed` in a passing report means the marker stayed: the next start
+   recovers again. During a busy `run`
+   the sandbox stack may not settle: retry after the run. A marker the wrapper refuses
+   (`marker_unsafe`, `marker_corrupt`, exit 3) is never changed by it: inspect it as the
+   account. If it is the account's own file, remove it, and wait until no Compose process
+   of the account is left. Then run `recover`.
+
+   **A lock timeout** (exit 7) reports `lock_open_by`: the processes that have the lock
+   open, with parent PID and command name. A waiting tool appears there too, and an
+   empty list means unknown. A Compose process left from a killed wrapper keeps the
+   lock, and with it every activation, restore and start, until it ends. Before ending
+   anything, check that no `compose_gate.py` or `image_gate.py` of the account is alive
+   (`pgrep -u <account> -f 'compose_gate.py|image_gate.py'`): a live wrapper's Compose is
+   not an orphan. Then check that the holder is the account's `docker compose` and that
+   its parent is no longer a wrapper (`ps -o pid,ppid,pgid,args -p <PID>`), and end its
+   process group (`kill -TERM -- -<PGID>`, as the account). If it is still there after
+   10 s, use `kill -KILL -- -<PGID>`. Confirm that `lock_open_by` of a retried wrapped
+   action no longer lists it, then run `recover` for that stack. `stop`, `down`, `ps` and `logs` need no configuration, no record and no
    lock, so a missing or unsafe record never blocks stopping; they are still refused as
    root, with a `.env` in `docker/`, or with a missing Compose file. After a new
    activation, run the wrapped `up` so the proxy is recreated on the new ID: a proxy
@@ -450,7 +484,9 @@ the `rm` after it removes what remains. Partial rollback:
   0644, write-then-rename as for the anchor), which root writes from the sealed M8
   promotion record before the first activation of a new image. Without it, restore
   writes nothing. In G8's ordered rollback: stop the lab through the wrapper; restore;
-  activate the M8 ID; then recreate the proxy from the **M8 tree's own Compose file**
+  activate the M8 ID; run the B7 tree's wrapped `recover` for `sandbox` and `lab` (it
+  removes every proxy container not on the M8 ID, after the stack is quiet; U13 P-1);
+  then recreate the proxy from the **M8 tree's own Compose file**
   (it names `:local` and knows no wrapper), followed by a check that `bs-egress-proxy`
   runs the M8 ID (`docker container inspect --format '{{.Image}}' bs-egress-proxy`).
   That start is the only Compose start allowed outside the wrapper (plan, G8 rollback

@@ -14,6 +14,7 @@ with `BS_SANDBOX_IMAGE` set to an ID that is approved and active, or (developmen
 the configured reference resolved to; nothing refused calls Compose.
 """
 
+import contextlib
 import fcntl
 import importlib.util
 import json
@@ -39,6 +40,11 @@ ME = os.getuid()
 LOCAL = "brandsentinel-sandbox:local"
 M8 = "sha256:" + "a8" * 32
 B7 = "sha256:" + "b7" * 32
+WEB = "sha256:" + "0e" * 32  # lab-web's pinned image
+WEB_REF = (
+    "nginxinc/nginx-unprivileged:1.30.5-alpine"
+    "@sha256:15c994d10d6d78658721c3bcafff14cb281fba2a4bdf9d5ba92c416a472516e3"
+)
 OTHER = "sha256:" + "0f" * 32
 INERT = "sha256:" + "0" * 64
 HOST_LOCK_DIR = Path(f"/run/user/{ME}/brandsentinel")
@@ -68,7 +74,7 @@ def _never_the_hosts_lock():
 STUB = textwrap.dedent(
     """\
     #!{python} -I
-    import fcntl, json, os, sys, time
+    import fcntl, hashlib, json, os, sys, time
     STATE = {state!r}
     args = sys.argv[1:]
     with open(STATE) as f:
@@ -86,9 +92,18 @@ STUB = textwrap.dedent(
             os.close(fd)
         except FileNotFoundError:
             held = None
+    lock_fd = False  # whether this process itself has the lock file open (inherited)
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            if st.get("lock") and os.readlink("/proc/self/fd/" + name) == st["lock"]:
+                lock_fd = True
+        except OSError:
+            pass
     with open(STATE + ".calls", "a") as f:
         f.write(json.dumps({{"argv": args, "env": dict(os.environ), "pid": os.getpid(),
-                             "lock_held": held}}) + "\\n")
+                             "lock_held": held, "lock_fd": lock_fd,
+                             "exists": {{p: os.path.lexists(p) for p in st.get("probe", [])}}}})
+                + "\\n")
     if args[:1] != ["--host"]:
         sys.exit(64)
     args = args[2:]
@@ -98,8 +113,43 @@ STUB = textwrap.dedent(
         os.replace(STATE + ".tmp", STATE)
     def resolve(ref):
         return ref if ref in st["images"] else st["tags"].get(ref)
+    def cid(name):  # a container's ID: new for every creation of that name
+        gen = st.get("gen", {{}}).get(name, 0)
+        return hashlib.sha256(f"{{name}}|{{st['containers'][name]}}|{{gen}}".encode()).hexdigest()
+    def by_id(ref):
+        if ref in st["containers"]:
+            return ref
+        for name in st["containers"]:
+            if cid(name) == ref:
+                return name
+        return None
+    def create(name, image, project, service):
+        st["containers"][name] = image
+        st.setdefault("labels", {{}})[name] = [project, service]
+        st.setdefault("gen", {{}})[name] = st.get("gen", {{}}).get(name, 0) + 1
+        st.setdefault("running", {{}}).pop(name, None)
+    def started(name, how):
+        st.setdefault("started", []).append([name, st["containers"][name], how])
+        st.setdefault("running", {{}})[name] = True
     SERVICE = {{"bs-egress-proxy": "egress-proxy", "bs-lab-proxy": "lab-proxy",
-               "bs-lab-sandbox-proxy": "lab-sandbox-proxy"}}
+               "bs-lab-sandbox-proxy": "lab-sandbox-proxy", "bs-lab-web": "lab-web"}}
+    # A daemon-side completion of an earlier, killed operation ("late"): it lands just
+    # before the call it is keyed to is handled.
+    MUTATING = args[:1] in (["start"], ["restart"]) or (
+        args[:1] == ["compose"] and ("up" in args or "start" in args or "restart" in args))
+    keys = [args[0]] + (["mutation"] if MUTATING else [])
+    if args[0] == "compose":
+        keys.append("compose")
+    late, changed = [], False
+    for item in st.get("late", []):
+        if item["on"] in keys and not item.get("done"):
+            item["seen"] = item.get("seen", 0) + 1
+            changed = True
+            if item["seen"] >= item.get("n", 1):
+                item["done"] = True
+                create(item["name"], item["image"], *item["labels"])
+    if changed:
+        save()
     if args[0] == "image" and args[1] == "inspect":
         iid = resolve(args[4])
         if iid is None:
@@ -115,14 +165,45 @@ STUB = textwrap.dedent(
         st["tags"][args[2]] = iid
         save()
     elif args[0] == "container" and args[1] == "inspect":
-        name = args[4]
-        if name in st.get("inspect_fails", []):
+        name = by_id(args[4])
+        if args[4] in st.get("inspect_fails", []) or name in st.get("inspect_fails", []):
             sys.stderr.write("Error response from daemon: boom\\n")
             sys.exit(1)
-        if name not in st["containers"]:
-            sys.stderr.write("Error: No such container: " + name + "\\n")
+        if name is None:
+            sys.stderr.write("Error: No such container: " + args[4] + "\\n")
             sys.exit(1)
-        print(st["containers"][name])
+        if "{{{{.Id}}}}" in args[3]:
+            print(cid(name) + " " + st["containers"][name])
+        else:
+            print(st["containers"][name])
+    elif args[0] in ("start", "restart"):
+        name = by_id(args[1])
+        fails = st.get("start_fails")
+        if name is None or fails is True or (isinstance(fails, list) and name in fails):
+            sys.stderr.write("Error response from daemon: No such container: " + args[1] + "\\n")
+            sys.exit(1)
+        started(name, args[0])
+        save()
+    elif args[0] == "events":
+        windows = st.get("event_windows", [])
+        window = windows.pop(0) if windows else []
+        st.setdefault("event_queries", []).append(args)
+        save()
+        if window == "fail":
+            sys.stderr.write("error during connect\\n")
+            sys.exit(1)
+        if window == "garbage":
+            print("{{not json")
+        elif window == "partial":  # an answer cut off at a line boundary, without its end
+            sys.stdout.write(json.dumps({{"Type": "network", "Action": "x",
+                                         "Actor": {{"Attributes": {{"name": "other"}}}}}}))
+        elif window == "huge":
+            line = json.dumps({{"Type": "network", "Action": "connect",
+                               "Actor": {{"ID": "x", "Attributes": {{"name": "bs_lab"}}}}}})
+            sys.stdout.write((line + "\\n") * (70000 // len(line) + 1))
+        else:
+            for event in window:
+                print(json.dumps(event))
     elif args[0] == "ps":
         if st.get("ps_fails"):
             sys.exit(1)
@@ -136,7 +217,10 @@ STUB = textwrap.dedent(
     elif args[0] == "rm":
         if st.get("rm_fails"):
             sys.exit(1)
-        st["containers"].pop(args[2], None)
+        name = by_id(args[2])
+        if name is not None:
+            st["containers"].pop(name, None)
+            st.get("running", {{}}).pop(name, None)
         save()
     elif args[0] == "compose":
         file = args[args.index("--file") + 1]
@@ -145,10 +229,20 @@ STUB = textwrap.dedent(
         action = args[args.index("never") + 1] if "--ansi" in args else None
         image = os.environ.get("BS_SANDBOX_IMAGE")
         project = "brandsentinel" if file.endswith("/compose.yaml") else "brandsentinel-lab"
+        def project_containers():  # as Compose lists them: by the project label, now
+            labels = st.get("labels", {{}})
+            return [n for n in st["containers"] if labels.get(n, [None])[0] == project]
         if st.get("grandchild"):
             import subprocess
             kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             with open(st["grandchild"], "w") as f:
+                f.write(str(kid.pid))
+        if st.get("plugin"):  # the CLI's plugin: inherits what is not close-on-exec, no
+            import subprocess  # parent-death signal, same process group (docker/cli 29)
+            kid = subprocess.Popen(
+                [sys.executable, "-c", "import time, sys; time.sleep(float(sys.argv[1]))",
+                 str(st.get("plugin_sleep", 60))], close_fds=False)
+            with open(st["plugin"], "w") as f:
                 f.write(str(kid.pid))
         if st.get("compose_fail"):
             sys.stderr.write(st["compose_fail"] + "\\n")
@@ -157,9 +251,14 @@ STUB = textwrap.dedent(
             if resolve(image) is None:
                 sys.stderr.write("No such image: " + str(image) + "\\n")
                 sys.exit(1)
+            made = []
+            if project == "brandsentinel-lab" and not st.get("no_web"):  # its pinned image
+                create("bs-lab-web", st.get("web_runs", resolve(st["web_ref"])), project,
+                       "lab-web")
+                made.append("bs-lab-web")
             for name in names[: st.get("create_only", len(names))]:
-                st["containers"][name] = st.get("runs", image)
-                st.setdefault("labels", {{}})[name] = [project, SERVICE[name]]
+                create(name, st.get("runs", image), project, SERVICE[name])
+                made.append(name)
             save()
             time.sleep(st.get("sleep_compose", 0))
             for path, text in st.get("on_up_write", {{}}).items():
@@ -167,14 +266,27 @@ STUB = textwrap.dedent(
                     f.write(text)
             st = json.load(open(STATE))
             st["tags"].update(st.get("on_up_tags", {{}}))
+            for item in st.get("late_in_up", []):  # lands between create and start
+                create(item["name"], item["image"], *item["labels"])
+            if "--no-start" not in args:
+                # Compose's start phase: by the IDs it planned, or (Compose v2) by a new
+                # listing of the project, which would include a late container.
+                for name in (project_containers() if st.get("up_relists") else made):
+                    if name in st["containers"] and not st.get("running", {{}}).get(name):
+                        started(name, "compose-up")
             save()
         elif action in ("start", "restart"):
             missing = [n for n in names if n not in st["containers"]]
             if missing:
                 sys.stderr.write("no container to start\\n")
                 sys.exit(1)
+            # Compose 5.8 start/restart: every container of the project listed now.
+            for name in project_containers() + [n for n in names if n not in
+                                                 project_containers()]:
+                started(name, "compose-" + action)
+            save()
         elif action == "down":
-            for name in names:
+            for name in names + ["bs-lab-web"] * (project == "brandsentinel-lab"):
                 st["containers"].pop(name, None)
             save()
         elif action in ("ps", "logs"):
@@ -190,8 +302,19 @@ class Daemon:
         self.dir = tmp / "daemon"
         self.dir.mkdir(exist_ok=True)
         self.state_path = self.dir / "state.json"
-        base = {"images": [M8, B7], "tags": {LOCAL: B7}, "containers": {}}
+        base = {
+            "images": [M8, B7, WEB],
+            "tags": {LOCAL: B7, WEB_REF: WEB},
+            "containers": {},
+            "web_ref": WEB_REF,
+        }
         base.update(state)
+        base["tags"] = {WEB_REF: WEB, **base["tags"]}  # lab-web's pinned image is always there
+        base["images"] = [*base["images"], *([WEB] * (WEB not in base["images"]))]
+        lab = [n for n in base["containers"] if n.startswith("bs-lab-")]
+        if lab and "bs-lab-web" not in base["containers"] and not state.get("no_web"):
+            # A lab that was brought up has its web container too, on its pinned image.
+            base["containers"] = {"bs-lab-web": WEB, **base["containers"]}
         self.state_path.write_text(json.dumps(base))
         self.exe = self.dir / "docker"
         self.exe.write_text(STUB.format(python=sys.executable, state=str(self.state_path)))
@@ -213,6 +336,10 @@ class Daemon:
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def sandbox_containers(self) -> dict:
+        """The containers now, without lab-web (on its own pinned image)."""
+        return {n: i for n, i in self.state["containers"].items() if n != "bs-lab-web"}
 
     def compose_calls(self) -> list[dict]:
         return [c for c in self.calls if c["argv"][2:3] == ["compose"]]
@@ -321,7 +448,11 @@ def test_an_enforced_up_creates_by_the_approved_active_id_under_the_lock(env, ca
     assert report["containment"] == {"bs-lab-proxy": "ok", "bs-lab-sandbox-proxy": "ok"}
     [call] = daemon.compose_calls()
     assert call["env"]["BS_SANDBOX_IMAGE"] == B7 and call["lock_held"] is True
-    assert daemon.state["containers"] == {"bs-lab-proxy": B7, "bs-lab-sandbox-proxy": B7}
+    assert daemon.state["containers"] == {
+        "bs-lab-web": WEB,
+        "bs-lab-proxy": B7,
+        "bs-lab-sandbox-proxy": B7,
+    }
 
 
 @pytest.mark.parametrize(
@@ -451,7 +582,7 @@ def test_a_container_on_another_image_is_removed_and_the_run_fails(env, capsys):
     code, report = env.run(daemon, "up", capsys=capsys)
     assert (code, report["reason"]) == (4, "containment_mismatch")
     assert set(report["containment"].values()) == {"removed"}
-    assert daemon.state["containers"] == {}
+    assert daemon.sandbox_containers() == {}
 
 
 def test_a_containment_that_cannot_remove_is_a_stop(env, capsys):
@@ -487,7 +618,7 @@ def test_a_withdrawn_approval_during_the_start_removes_everything(env, capsys):
     code, report = env.run(daemon, "up", capsys=capsys)
     assert (code, report["reason"]) == (4, "record_changed")
     assert set(report["containment"].values()) == {"removed"}
-    assert daemon.state["containers"] == {}
+    assert daemon.sandbox_containers() == {}
 
 
 def test_containment_finds_a_labelled_container_under_another_name(env, capsys):
@@ -653,7 +784,7 @@ def test_the_compose_command_line_is_built_by_the_wrapper_alone(env, capsys):
         "--host", daemon.host, "compose", "--project-directory", str(env.docker_dir),
         "--file", str(env.docker_dir / "compose.yaml"), "--profile", "sandbox",
         "--env-file", env_file, "--ansi", "never",
-        "up", "--detach", "--no-build", "--pull", "never", "--force-recreate",
+        "up", "--no-start", "--no-build", "--pull", "never", "--force-recreate",
     ]  # fmt: skip
 
 
@@ -853,23 +984,26 @@ RUNNER = textwrap.dedent(
     if hasattr(tool, "REQUIRED_EUID"):  # image_gate: the test's UID stands for root
         tool.REQUIRED_EUID = owner
         tool.anchor_account_uid = lambda: owner
+    for key in ("SETTLE_QUIET", "SETTLE_TIMEOUT"):  # compose_gate's recovery, shortened
+        if key in cfg:
+            setattr(tool, key, cfg[key])
     sys.exit(tool.cli(sys.argv[2:]))
     """
 )
 
 
-def program(env: Env, script: Path, *argv: str) -> list[str]:
+def program(env: Env, script: Path, *argv: str, **extra) -> list[str]:
     runner = env.tmp / "runner.py"
     runner.write_text(RUNNER)
     cfg = {"chain": str(env.chain), "owner": ME, "script": str(script),
            "runtime_root": str(env.runtime_root), "chain_root": str(env.tmp),
-           "docker_dir": str(env.docker_dir)}  # fmt: skip
+           "docker_dir": str(env.docker_dir), **extra}  # fmt: skip
     return [sys.executable, "-I", "-B", str(runner), json.dumps(cfg), *argv]
 
 
-def start_program(env: Env, script: Path, *argv: str) -> subprocess.Popen:
+def start_program(env: Env, script: Path, *argv: str, **extra) -> subprocess.Popen:
     return subprocess.Popen(  # noqa: S603
-        program(env, script, *argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        program(env, script, *argv, **extra), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
     )  # fmt: skip
 
@@ -905,7 +1039,7 @@ def test_an_interrupted_up_kills_compose_and_contains_before_releasing_the_lock(
     report = json.loads(out.decode().splitlines()[-1])
     assert (proc.returncode, report["verdict"]) == (5, "interrupted"), report
     assert set(report["containment"].values()) == {"removed"}
-    assert not alive(compose_pid) and daemon.state["containers"] == {}
+    assert not alive(compose_pid) and daemon.sandbox_containers() == {}
 
 
 def test_a_killed_wrapper_takes_compose_with_it(env):
@@ -1019,7 +1153,7 @@ def test_the_wrapper_is_standard_library_plus_the_u14_modules():
     }
     assert imports <= {
         "argparse", "contextlib", "dataclasses", "hashlib", "importlib", "json", "os",
-        "pathlib", "shutil", "signal", "subprocess", "sys", "tempfile",
+        "pathlib", "re", "shutil", "signal", "stat", "subprocess", "sys", "tempfile", "time",
     }  # fmt: skip
     text = SCRIPT.read_text()
     for module in ("approval", "image_selection", "config as configuration"):
@@ -1050,7 +1184,7 @@ def test_a_killed_activation_takes_its_docker_cli_with_it(env):
     proc.wait(timeout=10)
     wait_for(lambda: not alive(cli_pid), timeout=5)
     time.sleep(2.5)  # past the CLI's own delay: it must never have tagged
-    assert daemon.state["tags"] == {LOCAL: M8}
+    assert {k: v for k, v in daemon.state["tags"].items() if k != WEB_REF} == {LOCAL: M8}
 
 
 def test_a_signal_during_a_tag_lets_the_tag_finish_and_reports_the_state(env):
@@ -1309,3 +1443,657 @@ def test_a_verifier_that_cannot_start_is_named(env, monkeypatch, capsys):
     code = env.gate.main([*argv, "--report", str(env.tmp / "o.json"), "--prefix", str(env.tmp)])
     report = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert (code, report["reason"]) == (env.gate.EXIT_FAILED, "verifier_unavailable")
+
+
+# --- U13 P-1: the lock spans Compose (PF-1), starts by verified container ID, and
+# recovery after an abnormal end (PF-2') ---------------------------------------------------
+#
+# The property under test throughout: no container on an image other than the record's is
+# ever started by a wrapped operation, whatever a killed earlier operation's daemon work
+# does and whenever it lands. `started` in the stub's state logs every start (name, image,
+# by whom), including Compose's own (modelled on Compose 5.8: `start`/`restart` start every
+# container of the project listed at that moment; `up` starts what it planned, or with
+# `up_relists` what a new listing finds, as Compose v2 did).
+
+LAB = "brandsentinel-lab"
+LAB_LABELS = {"bs-lab-proxy": [LAB, "lab-proxy"],
+              "bs-lab-sandbox-proxy": [LAB, "lab-sandbox-proxy"]}  # fmt: skip
+LAB_ON_B7 = {"bs-lab-proxy": B7, "bs-lab-sandbox-proxy": B7}
+TMP_NAME = "0123abcd_bs-lab-proxy"  # a recreate's temporary name, carrying the labels
+
+
+def late(image: str, *, on: str = "mutation", name: str = TMP_NAME, n: int = 1) -> dict:
+    """A create from a killed earlier operation that the daemon completes late."""
+    return {"on": on, "n": n, "name": name, "image": image, "labels": [LAB, "lab-proxy"]}
+
+
+def started_images(daemon: Daemon) -> list[str]:
+    return [image for _name, image, _how in daemon.state.get("started", [])]
+
+
+def cev(name: str, action: str = "create", project: str | None = LAB) -> dict:
+    attrs = {"name": name} | ({"com.docker.compose.project": project} if project else {})
+    return {"Type": "container", "Action": action, "Actor": {"ID": "c" * 64, "Attributes": attrs}}
+
+
+def nev(name: str, action: str = "disconnect") -> dict:
+    return {"Type": "network", "Action": action,
+            "Actor": {"ID": "n" * 64, "Attributes": {"name": name, "type": "bridge"}}}  # fmt: skip
+
+
+def marker(env: Env, stack: str = "lab") -> Path:
+    return env.lock.parent / f"compose-{stack}.intent"
+
+
+def plant_marker(env: Env, stack: str = "lab", text: str | None = None) -> Path:
+    env.lock.parent.mkdir(mode=0o700, exist_ok=True)
+    path = marker(env, stack)
+    if text is None:
+        text = json.dumps({"v": 1, "stack": stack, "action": "up", "pid": 4242,
+                           "started": 1796800000.5})  # fmt: skip
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+@pytest.fixture
+def fast_settle(env, monkeypatch):
+    monkeypatch.setattr(env.wrapper, "SETTLE_QUIET", 0.05)
+    monkeypatch.setattr(env.wrapper, "SETTLE_TIMEOUT", 2.0)
+
+
+def kinds(daemon: Daemon) -> list[str]:
+    out = []
+    for c in daemon.calls:
+        argv = c["argv"][2:]
+        out.append("image" if argv[:2] == ["image", "inspect"] else argv[0])
+    return out
+
+
+# start race: prevention, not containment
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_a_late_create_after_the_precheck_is_never_started(env, capsys, action):
+    # A killed `up` (M8 approved then) had a create in flight; root then approved and B7
+    # was activated. The create lands after this start's precheck. Compose `start` lists
+    # the project anew and would start it: a superseded image with its egress route.
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS, late=[late(M8)])
+    code, report = env.run(daemon, action, capsys=capsys)
+    assert M8 not in started_images(daemon), daemon.state["started"]
+    assert TMP_NAME not in daemon.state["containers"]  # contained afterwards
+    assert (code, report["reason"]) == (4, "containment_mismatch"), report
+
+
+def test_a_late_create_during_up_is_never_started(env, capsys):
+    # The same during an `up`, whatever Compose's start phase lists (Compose v2 re-listed).
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(up_relists=True, late_in_up=[late(M8)])
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert M8 not in started_images(daemon), daemon.state["started"]
+    assert TMP_NAME not in daemon.state["containers"]
+    assert code == 4, report
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_start_and_restart_start_only_verified_container_ids(env, capsys, action):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS)
+    code, report = env.run(daemon, action, capsys=capsys)
+    assert code == 0, report
+    assert daemon.compose_calls() == []  # Compose never chooses what starts
+    starts = [c for c in daemon.calls if c["argv"][2:3] == [action]]
+    assert len(starts) == 3
+    for call in starts:
+        [ref] = call["argv"][3:]
+        assert len(ref) == 64 and all(ch in "0123456789abcdef" for ch in ref), ref
+        assert call["lock_fd"] is True
+    assert started_images(daemon) == [WEB, B7, B7]  # lab-web on its pinned image, first
+
+
+def test_up_creates_without_starting_then_starts_only_verified_ids(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon()
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    [call] = daemon.compose_calls()
+    assert "--no-start" in call["argv"] and "--detach" not in call["argv"]
+    assert [how for _n, _i, how in daemon.state["started"]] == ["start"] * 3
+    assert started_images(daemon) == [WEB, B7, B7]
+    assert report["started"] == {
+        "bs-lab-web": "started",
+        "bs-lab-proxy": "started",
+        "bs-lab-sandbox-proxy": "started",
+    }
+
+
+def test_a_container_on_another_image_after_up_is_not_started(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(runs=M8)  # Compose created on the wrong image (cannot happen by ID)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert started_images(daemon) == []
+    assert (code, report["reason"]) == (4, "containment_mismatch")
+
+
+def test_a_missing_sandbox_container_refuses_start_before_any_start(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(containers={"bs-lab-proxy": B7}, labels=LAB_LABELS)
+    code, report = env.run(daemon, "start", capsys=capsys)
+    assert (code, report["reason"]) == (3, "container_missing")
+    assert daemon.state.get("started", []) == []
+
+
+# PF-1: the lock's open file description goes with every child that can act
+
+
+def test_the_lock_goes_to_compose_and_docker_children_only_on_enforced_starts(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon()
+    assert env.run(daemon, "up", capsys=capsys)[0] == 0
+    assert daemon.calls and all(c["lock_fd"] for c in daemon.calls)
+    for action in ("stop", "ps"):
+        before = len(daemon.calls)
+        assert env.run(daemon, action, config=False, capsys=capsys)[0] == 0
+        assert not any(c["lock_fd"] for c in daemon.calls[before:])
+
+
+def test_development_starts_pass_no_lock(env, capsys):
+    daemon = env.daemon(tags={LOCAL: B7})
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0 and report["enforced"] is False, report
+    assert not any(c["lock_fd"] for c in daemon.calls)
+
+
+def _lock_free(env: Env) -> bool:
+    fd = os.open(env.lock, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_a_compose_tree_outliving_a_killed_wrapper_keeps_the_lock(env, capsys):
+    # SIGKILL: the CLI dies with the wrapper (parent-death signal); the plugin does not
+    # (docker/cli 29: a plain child in the CLI's group, ended by socket EOF). Until it ends,
+    # nothing else may hold the lock: no activation, no restore, no other start.
+    env.record(B7)
+    plugin_pid = env.tmp / "plugin.pid"
+    daemon = env.daemon(sleep_compose=30, plugin=str(plugin_pid), plugin_sleep=30)
+    proc = start_program(env, SCRIPT, *wrapper_argv(env, daemon, "up"))
+    wait_for(lambda: plugin_pid.exists() and plugin_pid.read_text().strip() != "")
+    plugin = int(plugin_pid.read_text())
+    cli = daemon.compose_calls()[0]["pid"]
+    proc.kill()
+    proc.wait(timeout=10)
+    try:
+        wait_for(lambda: not alive(cli), timeout=10)
+        assert alive(plugin)
+        assert not _lock_free(env), "the lock was free while Compose still ran"
+        done = subprocess.run(  # noqa: S603
+            program(env, SCRIPT, *wrapper_argv(env, daemon, "--lock-timeout", "0.3", "up")),
+            capture_output=True, timeout=30, env={"PATH": "/usr/bin:/bin"}, check=False,
+        )  # fmt: skip
+        report = json.loads(done.stdout.decode().splitlines()[-1])
+        assert (done.returncode, report["reason"]) == (7, "lock_timeout"), report
+        assert plugin in [p["pid"] for p in report["lock_open_by"]]
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(plugin, signal.SIGKILL)
+    wait_for(lambda: not alive(plugin), timeout=10)
+    wait_for(lambda: _lock_free(env), timeout=10)
+
+
+# PF-2': the marker, settling and recovery
+
+
+def test_a_start_writes_the_marker_before_compose_and_clears_it_on_pass(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(probe=[str(marker(env))])
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    acting = [c for c in daemon.calls if c["argv"][2:3] in (["compose"], ["start"])]
+    assert acting and all(c["exists"][str(marker(env))] for c in acting)
+    assert not marker(env).exists()
+
+
+@pytest.mark.parametrize("how", ["term", "kill"])
+def test_an_interrupted_or_killed_start_leaves_the_marker(env, how):
+    env.record(B7)
+    daemon = env.daemon(sleep_compose=30)
+    proc = start_program(env, SCRIPT, *wrapper_argv(env, daemon, "up"))
+    wait_for(lambda: daemon.compose_calls())
+    if how == "term":
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+        assert proc.returncode == 5
+    else:
+        proc.kill()
+        proc.wait(timeout=10)
+    assert marker(env).exists()
+
+
+def test_a_marker_makes_the_next_start_settle_and_contain_before_its_checks(
+    env, capsys, fast_settle
+):
+    # A killed `up` on M8 left a container whose start completed late; root has since
+    # approved B7. The next start first waits for the stack to go quiet, then contains
+    # against the record, and only then checks eligibility and acts.
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
+                        event_windows=[[cev("bs-lab-proxy", "start")], []])  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    order = kinds(daemon)
+    assert order.index("events") < order.index("rm") < order.index("image") < order.index(
+        "compose"
+    )  # fmt: skip
+    assert report["recovery"]["settle"]["windows"] == 2
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed"
+    assert M8 not in started_images(daemon)
+    assert not marker(env).exists()
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_a_marker_makes_start_and_restart_recover_before_their_checks(
+    env, capsys, fast_settle, action
+):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8, "bs-lab-sandbox-proxy": B7},
+                        labels=LAB_LABELS)  # fmt: skip
+    code, report = env.run(daemon, action, capsys=capsys)
+    # The M8 container is removed first; the fixed name is then missing, so it refuses.
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed"
+    assert (code, report["reason"]) == (3, "container_missing"), report
+    assert started_images(daemon) == []
+    assert marker(env).exists()  # a container refusal may be a late create: recover again
+
+
+@pytest.mark.parametrize("action", ["up", "start"])
+def test_a_late_create_after_the_quiet_interval_is_still_never_started(
+    env, capsys, fast_settle, action
+):
+    # Quiet is a heuristic: a create can land after it. Prevention must not depend on it.
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    containers = dict(LAB_ON_B7) if action == "start" else {}
+    daemon = env.daemon(containers=containers, labels=LAB_LABELS, up_relists=True,
+                        late=[late(M8)])  # fmt: skip
+    env.run(daemon, action, capsys=capsys)
+    assert M8 not in started_images(daemon), daemon.state["started"]
+    assert TMP_NAME not in daemon.state["containers"]
+    assert marker(env).exists()  # not a clean pass: the next start recovers again
+
+
+def test_a_withdrawal_between_interrupted_operations_removes_and_refuses(env, capsys, fast_settle):
+    env.enforce()
+    env.record(None)  # root withdrew the approval after the killed start
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8, "bs-lab-sandbox-proxy": M8},
+                        labels=LAB_LABELS)  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (3, "record_missing")
+    assert set(report["recovery"]["containment"].values()) == {"removed"}
+    assert daemon.compose_calls() == [] and started_images(daemon) == []
+    assert not marker(env).exists()  # recovered and nothing of its own was done
+
+
+@pytest.mark.parametrize(
+    ("windows", "reason"),
+    [(["fail"], "settle_failed"), (["garbage"], "settle_failed"),
+     (["huge"] * 200, "settle_timeout"), (["partial"] * 200, "settle_timeout"),
+     ([[nev("bs_lab")]] * 200, "settle_timeout")],
+    ids=["stream-failed", "unparseable", "truncated", "unterminated", "never-quiet"],
+)  # fmt: skip
+def test_settling_never_takes_a_failed_or_incomplete_observation_as_quiet(
+    env, capsys, fast_settle, windows, reason
+):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
+                        event_windows=windows)  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, reason), report
+    assert daemon.compose_calls() == [] and "rm" not in kinds(daemon)
+    assert marker(env).exists()
+
+
+def test_only_the_stacks_own_events_count(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    unrelated = [cev("bs-sbx-1234", "start", project=None), nev("bs_sandbox", "connect"),
+                 cev("bs-egress-proxy", "start", project="brandsentinel")]  # fmt: skip
+    daemon = env.daemon(event_windows=[unrelated])
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["settle"]["windows"] == 1
+
+
+def test_settle_queries_bounded_windows_that_overlap(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(event_windows=[[cev("bs-lab-proxy", "die")], []])
+    assert env.run(daemon, "up", capsys=capsys)[0] == 0
+    first, second = daemon.state["event_queries"]
+    for q in (first, second):
+        assert float(q[q.index("--since") + 1]) < float(q[q.index("--until") + 1])
+    assert float(second[second.index("--since") + 1]) < float(first[first.index("--until") + 1])
+
+
+def test_a_failed_recovery_containment_keeps_the_marker_and_stops(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS, rm_fails=True)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_failed")
+    assert daemon.compose_calls() == [] and marker(env).exists()
+
+
+def test_recover_settles_contains_and_clears_without_starting(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8, "bs-lab-sandbox-proxy": B7},
+                        labels=LAB_LABELS)  # fmt: skip
+    code, report = env.run(daemon, "recover", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["containment"] == {"bs-lab-proxy": "removed",
+                                                 "bs-lab-sandbox-proxy": "ok"}  # fmt: skip
+    assert daemon.compose_calls() == [] and started_images(daemon) == []
+    assert not marker(env).exists()
+
+
+def test_recover_is_for_enforced_stacks_only(env, capsys):
+    daemon = env.daemon()
+    code, report = env.run(daemon, "recover", capsys=capsys)
+    assert (code, report["reason"]) == (3, "not_enforced")
+    assert daemon.calls == []
+
+
+def test_repeated_interruption_during_recovery_stays_recoverable(env):
+    env.record(B7)
+    plant_marker(env)
+    busy = [[nev("bs_lab")]] * 400
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS, event_windows=busy)
+    fast = {"SETTLE_QUIET": 0.05, "SETTLE_TIMEOUT": 60.0}
+    for how in ("term", "kill"):
+        proc = start_program(env, SCRIPT, *wrapper_argv(env, daemon, "up"), **fast)
+        wait_for(lambda: len(daemon.state.get("event_queries", [])) >= 2)
+        if how == "term":
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=30)
+            assert proc.returncode == 5, out
+        else:
+            proc.kill()
+            proc.wait(timeout=10)
+        assert marker(env).exists() and daemon.compose_calls() == []
+        daemon.update(event_queries=[])
+    daemon.update(event_windows=[])
+    done = subprocess.run(  # noqa: S603
+        program(env, SCRIPT, *wrapper_argv(env, daemon, "up"), **fast),
+        capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin"}, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout
+    assert not marker(env).exists() and M8 not in started_images(daemon)
+
+
+def _fifo(path: Path) -> None:
+    os.mkfifo(path, 0o600)
+
+
+def _hardlink(path: Path) -> None:
+    good = plant_marker_text()
+    other = path.parent / "other"
+    other.write_text(good)
+    other.chmod(0o600)
+    os.link(other, path)
+
+
+def _private(text: str):
+    def make(path: Path) -> None:
+        path.write_text(text)
+        path.chmod(0o600)
+
+    return make
+
+
+def plant_marker_text(stack: str = "lab") -> str:
+    return json.dumps({"v": 1, "stack": stack, "action": "up", "pid": 1, "started": 1.0})
+
+
+@pytest.mark.parametrize(
+    ("make", "reason"),
+    [
+        (_private("{not json"), "marker_corrupt"),
+        (_private(plant_marker_text("sandbox")), "marker_corrupt"),
+        (_private(plant_marker_text()[:-1] + ', "x": 1}'), "marker_corrupt"),
+        (_private(json.dumps({"v": 2, "stack": "lab", "action": "up", "pid": 1,
+                              "started": 1.0})), "marker_corrupt"),
+        (_private(json.dumps({"v": 1, "stack": "lab", "action": "up", "pid": True,
+                              "started": 1.0})), "marker_corrupt"),
+        (_private(json.dumps({"v": True, "stack": "lab", "action": "up", "pid": 1,
+                              "started": 1.0})), "marker_corrupt"),
+        (_private(" " * 5000 + plant_marker_text()), "marker_unsafe"),
+        (_private(""), "marker_corrupt"),
+        (lambda p: p.symlink_to(p.parent / "image.lock"), "marker_unsafe"),
+        (lambda p: p.mkdir(), "marker_unsafe"),
+        (_fifo, "marker_unsafe"),
+        (_hardlink, "marker_unsafe"),
+        (lambda p: (p.write_text(plant_marker_text()), p.chmod(0o644)), "marker_unsafe"),
+    ],
+    ids=["unparseable", "other-stack", "extra-key", "version", "bool-pid", "bool-version",
+         "oversized", "empty",
+         "symlink", "directory", "fifo", "hardlink", "group-readable"],
+)  # fmt: skip
+def test_an_unsafe_or_corrupt_marker_refuses_every_start(env, capsys, make, reason):
+    env.enforce()
+    env.record(B7)
+    env.lock.parent.mkdir(mode=0o700)
+    path = marker(env)
+    make(path)
+    before = os.lstat(path)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS)
+    for action in ("up", "start", "restart", "recover"):
+        code, report = env.run(daemon, action, capsys=capsys)
+        assert (code, report["reason"]) == (3, reason), (action, report)
+    assert daemon.calls == []  # refused before any Docker call
+    after = os.lstat(path)
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_a_marker_of_another_owner_is_unsafe(env):
+    env.lock.parent.mkdir(mode=0o700)
+    plant_marker(env)
+    dfd = os.open(env.lock.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(env.wrapper.Refused) as exc:
+            env.wrapper.read_marker(dfd, "lab", owner=ME + 1)
+        assert exc.value.reason == "marker_unsafe"
+        assert env.wrapper.read_marker(dfd, "lab", owner=ME)["stack"] == "lab"
+    finally:
+        os.close(dfd)
+
+
+def test_a_stale_temporary_marker_never_blocks_or_replaces_the_marker(env, capsys):
+    env.enforce()
+    env.record(B7)
+    env.lock.parent.mkdir(mode=0o700)
+    stale = env.lock.parent / "compose-lab.intent.new"
+    stale.symlink_to(env.tmp / "elsewhere")
+    daemon = env.daemon()
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert not (env.tmp / "elsewhere").exists() and not stale.exists()
+
+
+def test_recover_after_a_withdrawal_removes_every_sandbox_container(env, capsys, fast_settle):
+    env.enforce()
+    env.record(None)
+    plant_marker(env)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS)
+    code, report = env.run(daemon, "recover", capsys=capsys)
+    assert code == 0, report
+    assert set(report["recovery"]["containment"].values()) == {"removed"}
+    assert daemon.sandbox_containers() == {} and started_images(daemon) == []
+    assert daemon.state["containers"] == {"bs-lab-web": WEB}  # not a sandbox image: kept
+    assert not marker(env).exists()
+
+
+def test_a_failed_recover_without_a_marker_leaves_one_for_the_next_start(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    env.lock.parent.mkdir(mode=0o700)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS, rm_fails=True)
+    code, report = env.run(daemon, "recover", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_failed")
+    assert json.loads(marker(env).read_text())["action"] == "recover"
+    daemon.update(rm_fails=False)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["marker"] == "recover"
+    assert M8 not in started_images(daemon) and not marker(env).exists()
+
+
+def test_an_unwritable_marker_refuses_before_any_change(env, capsys):
+    env.enforce()
+    env.record(B7)
+    env.lock.parent.mkdir(mode=0o700)
+    (env.lock.parent / "compose-lab.intent.new").mkdir()  # cannot be cleared away
+    for action, containers in (("up", {}), ("start", dict(LAB_ON_B7))):
+        daemon = env.daemon(containers=containers, labels=LAB_LABELS)
+        code, report = env.run(daemon, action, capsys=capsys)
+        assert (code, report["reason"]) == (3, "marker_unwritable"), (action, report)
+        assert daemon.compose_calls() == [] and started_images(daemon) == []
+        assert "rm" not in kinds(daemon)
+    assert not marker(env).exists()
+
+
+def test_a_marker_that_cannot_be_cleared_is_reported_and_recovered_next_time(
+    env, capsys, monkeypatch, fast_settle
+):
+    env.enforce()
+    env.record(B7)
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith(".intent"):
+            raise PermissionError(1, "denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(env.wrapper.os, "unlink", unlink)
+    daemon = env.daemon()
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report  # the start itself passed and is reported as such
+    assert report["marker"].startswith("clear_failed"), report
+    assert marker(env).exists()
+    monkeypatch.setattr(env.wrapper.os, "unlink", real)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0 and report["recovery"]["marker"] == "up", report
+    assert not marker(env).exists()
+
+
+def test_a_settle_deadline_shorter_than_one_interval_never_reads_as_quiet(env, capsys, monkeypatch):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    monkeypatch.setattr(env.wrapper, "SETTLE_QUIET", 0.05)
+    monkeypatch.setattr(env.wrapper, "SETTLE_TIMEOUT", 0.01)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "settle_timeout"), report
+    assert "events" not in kinds(daemon) and "rm" not in kinds(daemon)
+    assert marker(env).exists()
+
+
+def test_a_partial_start_failure_still_starts_nothing_else_unchecked(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS,
+                        start_fails=["bs-lab-proxy"])  # fmt: skip
+    code, report = env.run(daemon, "start", capsys=capsys)
+    assert (code, report["reason"]) == (4, "start_failed"), report
+    assert report["started"] == {"bs-lab-web": "started", "bs-lab-proxy": "failed",
+                                 "bs-lab-sandbox-proxy": "started"}  # fmt: skip
+    assert started_images(daemon) == [WEB, B7]
+    assert marker(env).exists()  # not a pass
+
+
+# lab-web: not a sandbox image, but started by the wrapper only when present and on the
+# image the Compose file pins
+
+
+def test_the_wrappers_lab_web_pin_is_the_compose_files():
+    wrapper = _load(SCRIPT, "compose_gate_pin")
+    pinned = _compose("lab.compose.yaml")["services"]["lab-web"]["image"]
+    assert pinned == wrapper.LAB_WEB_IMAGE
+    assert WEB_REF == wrapper.LAB_WEB_IMAGE
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+@pytest.mark.parametrize(
+    ("web", "reason"),
+    [("absent", "container_missing"), (B7, "container_not_eligible"),
+     (M8, "container_not_eligible"), ("uninspectable", "container_unknown")],
+    ids=["absent", "sandbox-image-b7", "sandbox-image-m8", "uninspectable"],
+)  # fmt: skip
+def test_a_lab_web_not_on_its_pinned_image_refuses_before_any_start(
+    env, capsys, action, web, reason
+):
+    # Nothing but lab-web's pinned image ever runs under that name through the wrapper, not
+    # even the approved sandbox image (which would join lab-web's networks).
+    env.enforce()
+    env.record(B7)
+    containers = dict(LAB_ON_B7)
+    if web == "uninspectable":
+        containers["bs-lab-web"] = WEB
+    elif web != "absent":
+        containers["bs-lab-web"] = web
+    daemon = env.daemon(containers=containers, labels=LAB_LABELS, no_web=True,
+                        inspect_fails=["bs-lab-web"] if web == "uninspectable" else [])  # fmt: skip
+    code, report = env.run(daemon, action, capsys=capsys)
+    assert (code, report["reason"]) == (3, reason), report
+    assert started_images(daemon) == []
+
+
+def test_an_up_that_leaves_lab_web_on_another_image_starts_nothing(env, capsys):
+    env.enforce()
+    env.record(B7)
+    daemon = env.daemon(web_runs=M8)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "container_not_eligible"), report
+    assert started_images(daemon) == []
+
+
+# static: the start by ID stands in for Compose's start only while these stacks need nothing
+# else from it
+
+
+@pytest.mark.parametrize("file", ["compose.yaml", "lab.compose.yaml"])
+def test_the_stacks_need_nothing_from_composes_start_phase(file):
+    for name, svc in _compose(file)["services"].items():
+        if svc.get("profiles") and not set(svc["profiles"]) & {"sandbox"}:
+            continue  # never started by the wrapper (certstream)
+        for key in ("depends_on", "post_start", "pre_stop", "secrets", "configs", "scale",
+                    "deploy", "links", "extends"):  # fmt: skip
+            assert key not in svc, (file, name, key)
+        assert "container_name" in svc, (file, name)

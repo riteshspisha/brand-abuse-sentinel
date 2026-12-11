@@ -674,8 +674,28 @@ A pre-start tag check followed by `compose up` is a time-of-check/time-of-use ra
 - **The account controls its own daemon.** A manual `docker load`, `docker tag`, `docker run` or `docker compose` outside the kit bypasses these controls, including an exported or env-file variable that names a stale ID. They are accident controls, as `AGENTS.md` §3 describes; file permissions are the boundary between accounts. Such starts are only contained, by U14's proxy check, the identity checks and the event log.
 - **Pre-B3 trees until G10** (F5'): procedural, as above.
 - **No mid-run revocation.** A `run` keeps the ID it resolved and approved at start; withdrawing an approval means stopping the run.
+  - *U13 P-1 open question (owner):* whether this also covers a wrapped start that was requested before a withdrawal and completed by the daemon after it (see the amendment above). Not accepted yet.
 - **Provenance and self-attestation.** The expected ID must be copied from sealed records. The G5a report is produced by the account; only the owner's approval binds it.
 - **Parser differential.** The filter's view of the tar stream (Python) and the daemon's (Go) could differ on crafted input. The structural refusals above narrow this, and U13 tests the known divergence points.
+
+**Amendment U13 P-1 (2026-12-09; development-tested offline only, not accepted).** U13's integrated gate stopped in its kill trial. A follow-up diagnostic, inconclusive about its own question and deriving no amendment, established two facts. The image lock was free while the Compose plugin still ran after a killed wrapper. The daemon completes requests up to about 0.8 s after they were sent. A third fact comes from Compose 5.8.1's source: its own `start` and `restart` start every container of the project listed at that moment. So a create from a killed operation landing after the `start` precheck would have been started by the next wrapped start, on a once-approved, possibly withdrawn image. The owner authorized a product correction ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)):
+- **The lock spans every child (PF-1).** On enforced starts and `recover`, Compose and every Docker CLI call inherit the lock's descriptor, so the lock is free only when the last of them has ended. This covers processes, not the daemon's work.
+- **Only the wrapper starts, by verified container ID.**
+  - `up` runs Compose as `up --no-start`.
+  - `start` and `restart` no longer run Compose.
+  - The wrapper checks every sandbox-image container against the record's ID, and the lab's `lab-web` against its pinned image, then starts exactly the checked container IDs.
+  - A container's image never changes, so a late create is never started by a wrapped operation, whenever it lands. **This replaces the pre-start check as the prevention for `start` and `restart`.** Containment after the start stays.
+- **Recovery after an abnormal end (PF-2′).**
+  - A marker beside the lock is written before the first change and removed only on a clean end.
+  - The next enforced start, or `recover`, first settles: no event of the stack for a provisional 2 s, with a bounded, fail-closed timeout. It then contains against the current record, under the lock and before any check.
+  - Settling is a clean-up heuristic; no security property depends on it.
+  - **One previously stopping case now passes:** with a marker present, a `start`/`restart` that finds a proxy on a non-record image removes it in recovery and can then pass. Without a marker it still refuses. Nothing on a non-record image is started; the justification and a one-line alternative (stop after removing) are on the residual page, for the owner.
+- **Residuals for owner decision (not accepted):**
+  - a start requested under an approval that is withdrawn right after, completing in the daemon afterwards (the "no mid-run revocation" question, separately for failed and superseded images);
+  - the G8 rollback start outside the wrapper, preceded now by a wrapped `recover`;
+  - an orphaned lock holder delaying a withdrawal;
+  - an interrupted recreate leaving the record-image container only under a temporary name (availability).
+- **Kit v22 must bind this candidate** and model the new start sequence (`up --no-start`, starts by ID, `recover`).
 
 ### Activation sequence (option C; directional)
 

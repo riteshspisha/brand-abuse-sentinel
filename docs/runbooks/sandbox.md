@@ -212,8 +212,11 @@ required variable `BS_SANDBOX_IMAGE`, so a plain `docker compose up` refuses to 
 them. The wrapper resolves the image to its ID (on a development host, the configured
 `sandbox.image`; under the service account, the approved and activated ID), passes only
 that ID, and checks afterwards that each proxy runs it. `stop`, `down`, `ps` and `logs`
-need no configuration: `... --stack lab stop`. Its other actions are `start`, `restart`
-and `up --force-recreate`; anything else is refused.
+need no configuration: `... --stack lab stop`. Its other actions are `start`, `restart`,
+`recover` (enforced stacks only) and `up --force-recreate`; anything else is refused.
+Since B7 U13 P-1, `up` lets Compose only create (`up --no-start`), and `start` and
+`restart` do not run Compose: the wrapper checks the containers and starts exactly those
+by container ID ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
 
 Verification:
 

@@ -3,6 +3,7 @@
 
     compose_gate.py --host unix://... --stack {sandbox,lab} --config ABS up [--force-recreate]
     compose_gate.py --host unix://... --stack {sandbox,lab} --config ABS {start,restart}
+    compose_gate.py --host unix://... --stack {sandbox,lab} --config ABS recover
     compose_gate.py --host unix://... --stack {sandbox,lab} {stop,down,ps,logs}
 
 Run with the installed interpreter under `-I -B`. It prints one JSON report line on
@@ -16,8 +17,8 @@ stack and an action. Nothing the caller writes reaches Compose, so no Compose op
 alias, file, profile, project or subcommand can be smuggled in. Anything else
 (`create`, `run`, `exec`, `pull`, `build`, `rm`, ...) is refused as unsupported.
 
-Actions, by what Compose does with them:
-- **Starting** (`up` creates or recreates and starts; `start` and `restart` start
+Actions, by what they do:
+- **Starting** (`up` creates or recreates, then starts; `start` and `restart` start
   existing containers). They need an explicit, validated configuration (`--config`, an
   absolute path; `data_dir` absolute; no `BRANDSENTINEL_*` variable: D4), then the U14
   selection rule (`brandsentinel.store.image_selection`), unchanged:
@@ -32,15 +33,25 @@ Actions, by what Compose does with them:
   - **not enforced** (a development host, or another account on a host with an anchor
     and a non-production store): `sandbox.image` is resolved to an ID once, no lock, no
     record.
-  `start` and `restart` create nothing, so before Compose runs every existing
-  sandbox-image container must already be on that ID, else they are refused
-  (`container_not_eligible`; `up` recreates). After Compose returns (or fails, or is
-  interrupted), the wrapper re-reads the record and the references (enforced, still
-  under the lock), then checks every sandbox-image container of the stack (by fixed name
-  and by Compose labels): one on another image ID is removed (`docker rm --force`) and
-  the run fails. That check is containment: it cannot stop a wrong container from
-  starting briefly. Prevention is the ID passed at creation, and for start and restart
-  the check before Compose runs.
+  **Only the wrapper starts, and only by verified container ID** (U13 P-1). Compose
+  never chooses what starts: `up` runs Compose as `up --no-start` (create or recreate
+  only), and `start` and `restart` do not run Compose at all. The wrapper then lists
+  the stack's containers, requires every sandbox-image container (by fixed name and by
+  Compose labels) to be on the ID (`container_not_eligible`, `container_missing`,
+  `container_unknown`), requires every other service's container (`lab-web`) to be
+  present and on its pinned image, and starts or restarts exactly the containers it
+  checked, by their container IDs (`docker start <ID>`). A container's image never changes, so
+  this never starts another image, whatever appears later: Compose's own `start` and
+  `restart` list the project again and start everything found then, so a create from a
+  killed earlier operation landing after a check would be started
+  (docs/residual-review-findings/fix-b7-u13-compose-lock-and-start.md).
+  For `start` and `restart` a failed check is a refusal before anything changed; after
+  `up` it is a failure, and nothing is started. The stacks need nothing else from
+  Compose's start phase (no `depends_on`, hooks, secrets or configs; a test keeps it so).
+  After the start (or a failure, or an interruption), the wrapper re-reads the record
+  and the references (enforced, still under the lock), then checks every sandbox-image
+  container of the stack: one on another image ID is removed (`docker rm --force`) and
+  the run fails. That check is containment, for what the daemon completes late.
 - **Not starting** (`stop`, `down`, `ps`, `logs`): no configuration, no record, no lock.
   The variable is set to an inert ID that names no image and cannot be made to (an
   all-zero digest is not a valid tag), so stopping and rollback work even with a
@@ -48,10 +59,50 @@ Actions, by what Compose does with them:
   are still refused as root, with a `.env` in the project directory, or with a missing
   Compose file.
 
-Compose runs in its own process group (the Docker CLI and the Compose plugin it starts);
-on a signal or the timeout the whole group is killed. If the wrapper itself is SIGKILLed,
-only the CLI has a parent-death signal: whether the plugin then stops is the Docker
-CLI's behaviour, verified in the integrated gate, not assumed here.
+Compose runs in its own process group: the Docker CLI and the Compose plugin, which the
+CLI runs as a plain child in its own group (docker/cli 29.10.1, `tryPluginRun`,
+`PluginRunCommand`: no `SysProcAttr`); on a signal or the timeout the whole group is
+killed. If the wrapper itself is SIGKILLed, only the CLI has a parent-death signal; the
+plugin ends when the CLI's plugin socket closes (EOF cancels its context), a few
+milliseconds later (measured on a real daemon, 2026-12-09).
+
+**The image lock spans every child** (U13 P-1, PF-1). On an enforced start or `recover`, every child
+the wrapper starts while it holds the lock (Compose, and every Docker CLI call) gets the
+lock's descriptor, so it holds the lock's open file description until it ends: a
+Compose tree that outlives a killed wrapper still holds the lock, and no activation,
+restore or other start can begin until it has ended. The Docker CLI and the plugin
+are Go programs; Go starts children with only the descriptors it does not mark
+close-on-exec, and it never marks inherited ones, so the plugin inherits it (checked
+offline with stand-ins built with the same Go release; the real binaries are checked only
+in the real-daemon test, not yet run). This applies to enforced starts and `recover`
+only: development starts and `stop`, `down`, `ps` and `logs` take no lock. If an
+orphaned process keeps the lock, every holder waits and times out (exit 7; the report
+lists the processes that have the lock open, waiters included; empty means unknown):
+end that process, then `recover`. A recovery holds the lock while it settles (at most
+about SETTLE_TIMEOUT seconds plus one bounded event query). What the
+lock cannot cover is the daemon: a request already sent may complete after every
+client has ended (service times up to about 0.8 s were measured).
+
+**Recovery after an abnormal end** (U13 P-1, PF-2'). Before its first change, an
+enforced start writes a marker, `compose-<stack>.intent`, beside the lock (in the
+account's private, checked lock directory; written to a temporary name and renamed, so
+it is whole or absent). Only a run that passes removes it, or one that recovered and
+was then refused before any change of its own (except by a container check, which may
+be seeing a late create), so it survives a kill, a failure or an
+interruption (not a reboot: the directory is on tmpfs, and a reboot also ends the
+daemon's work). A start that finds it first recovers, under the lock and before any
+check: it waits until the stack is quiet (no container or network event of the stack
+for SETTLE_QUIET seconds, by bounded `docker events --since --until` windows that
+overlap), then contains against the record as it is now. A failed or unreadable event
+query is `settle_failed`, no quiet window within SETTLE_TIMEOUT is `settle_timeout`,
+and a containment that leaves anything unknown is `recovery_failed` (exit 4 each,
+marker kept, nothing started). A marker that is not a private, single-link regular file
+of the account, or does not parse exactly, is refused (`marker_unsafe`,
+`marker_corrupt`, exit 3) and left as it is, for the operator. `recover` does only this,
+with or without a marker, and writes one first, so a failed `recover` is retried by the
+next start; it is safe at any time (it removes only sandbox-image containers that are not
+on the record's ID). A quiet interval is a heuristic, not proof that nothing is in
+flight: prevention never depends on it (see the start by verified ID above).
 
 Isolation of the Compose run: a fixed environment (PATH, LC_ALL, the variable, and a
 private, empty Docker configuration directory as DOCKER_CONFIG and HOME), so no
@@ -67,22 +118,27 @@ control, AGENTS.md section 3). The G8 rollback start from the M8 tree's own Comp
 files is the plan's one allowed start outside the wrapper (runbook, "Rollback").
 
 Exit codes (as image_gate.py): 0 pass; 2 usage or unsupported; 3 refused (before
-Compose ran); 4 Compose, Docker, a re-read or containment failed (the report says what
-runs now); 5 interrupted (likewise); 6 any other error (named by its type); 7 the image
-lock was not obtained in time.
+anything changed, apart from a recovery's containment); 4 Compose, Docker, a start, a
+re-read, settling or containment failed (the report says what runs now); 5 interrupted
+(likewise); 6 any other error (named by its type); 7 the image lock was not obtained in
+time.
 """
 
 import argparse
 import contextlib
 import hashlib
 import importlib.util
+import json
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -120,6 +176,22 @@ COMPOSE_TIMEOUT = 600.0
 REAP_TIMEOUT = 30.0  # after a kill: how long the wrapper waits for Compose's pipes
 OUTPUT_TAIL = 2048
 LOG_LINES = "500"
+CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+# Recovery (PF-2'). The quiet interval is a provisional parameter (as K's 2 s bound), not a
+# measured maximum of the daemon's work; windows overlap so an event logged at a window's
+# end is still seen.
+SETTLE_QUIET = 2.0
+SETTLE_TIMEOUT = 60.0
+SETTLE_OVERLAP = 0.5
+MARKER_MAX = 4096
+MARKER_KEYS = frozenset({"v", "stack", "action", "pid", "started"})
+
+
+# lab-web's image as docker/lab.compose.yaml pins it (a test keeps the two equal).
+LAB_WEB_IMAGE = (
+    "nginxinc/nginx-unprivileged:1.30.5-alpine"
+    "@sha256:15c994d10d6d78658721c3bcafff14cb281fba2a4bdf9d5ba92c416a472516e3"
+)
 
 
 @dataclass(frozen=True)
@@ -129,19 +201,31 @@ class Stack:
     project: str  # the file's `name:`
     services: tuple[str, ...]  # the sandbox-image services
     containers: tuple[str, ...]  # their fixed container names
+    others: tuple[str, ...]  # the other services' fixed container names (pinned images)
+    networks: tuple[str, ...]  # the stack's network names
+    pinned: dict = field(default_factory=dict)  # other container -> its Compose file image
+
+    @property
+    def start_order(self) -> tuple[str, ...]:
+        return self.others + self.containers
 
 
 STACKS = {
     "sandbox": Stack("compose.yaml", ("sandbox",), "brandsentinel", ("egress-proxy",),
-                     ("bs-egress-proxy",)),
+                     ("bs-egress-proxy",), (), ("bs_sandbox", "bs_egress")),
     "lab": Stack("lab.compose.yaml", (), "brandsentinel-lab",
-                 ("lab-proxy", "lab-sandbox-proxy"), ("bs-lab-proxy", "bs-lab-sandbox-proxy")),
+                 ("lab-proxy", "lab-sandbox-proxy"), ("bs-lab-proxy", "bs-lab-sandbox-proxy"),
+                 ("bs-lab-web",), ("bs_lab", "bs_lab_edge", "bs_lab_sandbox"),
+                 {"bs-lab-web": LAB_WEB_IMAGE}),
 }  # fmt: skip
-STARTING = {"up": ("up", "--detach", "--no-build", "--pull", "never"), "start": ("start",),
-            "restart": ("restart",)}  # fmt: skip
+# Compose creates (never starts) for `up`; the wrapper starts by verified ID.
+UP = ("up", "--no-start", "--no-build", "--pull", "never")
+STARTING = ("up", "start", "restart")
+RECOVER = "recover"
 NOT_STARTING = {"stop": ("stop",), "down": ("down",), "ps": ("ps", "--all"),
                 "logs": ("logs", "--no-color", "--tail", LOG_LINES)}  # fmt: skip
-ACTIONS = {**STARTING, **NOT_STARTING}
+COMPOSE_ARGS = {"up": UP, **NOT_STARTING}
+ACTIONS = (*STARTING, RECOVER, *NOT_STARTING)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -206,6 +290,14 @@ def select(config):
     return selection.enforce, selection.reason, facts.account_uid
 
 
+def current_record() -> str | None:
+    """The record's ID now, None when it is missing or unsafe (nothing is eligible)."""
+    try:
+        return read_record()
+    except Refused:
+        return None
+
+
 def read_record() -> str | None:
     from brandsentinel.store import approval
 
@@ -254,7 +346,7 @@ def compose_argv(docker, stack: Stack, compose_file: Path, env_file: Path, actio
     argv = ["compose", "--project-directory", str(DOCKER_DIR), "--file", str(compose_file)]
     for profile in stack.profiles:
         argv += ["--profile", profile]
-    argv += ["--env-file", str(env_file), "--ansi", "never", *ACTIONS[action]]
+    argv += ["--env-file", str(env_file), "--ansi", "never", *COMPOSE_ARGS[action]]
     if force_recreate:
         argv.append("--force-recreate")
     return docker.argv(*argv)
@@ -277,11 +369,12 @@ def _kill_group(child: subprocess.Popen) -> None:
         child.wait(timeout=REAP_TIMEOUT)
 
 
-def run_compose(argv: list[str], env: dict, report: dict) -> int:
-    """Compose in its own process group, its CLI dying with the wrapper. It is started
-    with signals held, so a signal cannot leave it unrecorded. On any exception (a
-    signal, the timeout) the group is killed and reaped before the exception goes on: a
-    request already sent may still complete in the daemon, which containment then sees."""
+def run_compose(argv: list[str], env: dict, report: dict, keep: tuple[int, ...] = ()) -> int:
+    """Compose in its own process group, its CLI dying with the wrapper, with the
+    descriptors in `keep` (the held lock, PF-1). It is started with signals held, so a
+    signal cannot leave it unrecorded. On any exception (a signal, the timeout) the group
+    is killed and reaped before the exception goes on: a request already sent may still
+    complete in the daemon, which containment then sees."""
     child = None
     try:
         # The child is bound while signals are held, and the cleanup below already covers
@@ -297,6 +390,7 @@ def run_compose(argv: list[str], env: dict, report: dict) -> int:
                     env=env,
                     process_group=0,
                     preexec_fn=common.die_with_parent(),
+                    pass_fds=keep,
                 )
             except OSError as exc:
                 raise Failed("compose_unavailable", type(exc).__name__) from None
@@ -316,14 +410,8 @@ def run_compose(argv: list[str], env: dict, report: dict) -> int:
 
 def _image_of(docker, container: str) -> str:
     """The container's image ID, "absent", or "unknown" (any other answer or failure)."""
-    try:
-        rc, out, err = docker.run("container", "inspect", "--format", "{{.Image}}", container)
-    except Failed:
-        return "unknown"
-    if rc != 0:
-        return "absent" if "No such" in err else "unknown"
-    value = out.strip()
-    return value if common.IMAGE_ID.fullmatch(value) else "unknown"
+    found = _identity(docker, container)
+    return found if isinstance(found, str) else found[1]
 
 
 def stack_containers(docker, stack: Stack) -> tuple[list[str], bool]:
@@ -370,21 +458,277 @@ def contain(docker, stack: Stack, expected: str | None) -> dict:
     return state
 
 
-def precheck(docker, stack: Stack, image: str) -> None:
-    """start and restart create nothing: they run what exists. So every existing
-    sandbox-image container must already be on `image` before Compose runs (prevention
-    for these actions); anything else is refused, and `up` (which recreates) is the way
-    to replace it. Containment after the start still runs."""
+def _identity(docker, container: str) -> tuple[str, str] | str:
+    """(container ID, image ID), "absent", or "unknown" (any other answer or failure)."""
+    try:
+        rc, out, err = docker.run("container", "inspect", "--format", "{{.Id}} {{.Image}}",
+                                  container)  # fmt: skip
+    except Failed:
+        return "unknown"
+    if rc != 0:
+        return "absent" if "No such" in err else "unknown"
+    parts = out.split()
+    if len(parts) != 2 or not CONTAINER_ID.fullmatch(parts[0]):
+        return "unknown"
+    if not common.IMAGE_ID.fullmatch(parts[1]):
+        return "unknown"
+    return parts[0], parts[1]
+
+
+def verify(docker, stack: Stack, image: str, *, refuse: bool) -> list[tuple[str, str]]:
+    """What to start, by container ID: the stack's fixed-name containers present now, once
+    every sandbox-image container (by fixed name and by Compose labels) is on `image`.
+    A container's image never changes, so starting exactly these IDs never starts another
+    image, whatever the daemon completes later (prevention, U13 P-1). Before anything
+    changed (`start`, `restart`) a failed check is a refusal; after Compose (`up`) it is
+    a failure, and nothing is started."""
+    error = Refused if refuse else Failed
     names, complete = stack_containers(docker, stack)
     if not complete:
-        raise Refused("container_unknown", "the stack's containers could not be listed")
+        raise error("container_unknown", "the stack's containers could not be listed")
+    ids = {}
     for name in names:
-        current = _image_of(docker, name)
-        if current == "unknown":
-            raise Refused("container_unknown", "a sandbox-image container could not be inspected")
-        if current not in ("absent", image):
-            raise Refused("container_not_eligible",
-                          "a sandbox-image container runs another image ID (use up)")  # fmt: skip
+        found = _identity(docker, name)
+        if found == "unknown":
+            raise error("container_unknown", "a sandbox-image container could not be inspected")
+        if found == "absent":
+            if name in stack.containers:
+                raise error("container_missing", "a sandbox-image service has no container (up)")
+            continue
+        container_id, current = found
+        if current != image:
+            raise error("container_not_eligible",
+                        "a sandbox-image container runs another image ID (use up)")  # fmt: skip
+        ids[name] = container_id
+    for name in stack.others:  # pinned images of their own: present and on that image
+        found = _identity(docker, name)
+        if found == "unknown":
+            raise error("container_unknown", "a container of the stack could not be inspected")
+        if found == "absent":
+            raise error("container_missing", "a service of the stack has no container (up)")
+        try:
+            pinned = docker.resolve(stack.pinned[name])
+        except Failed:
+            raise error("container_unknown", "a pinned image could not be resolved") from None
+        if found[1] != pinned:
+            raise error("container_not_eligible", "a container is not on its pinned image")
+        ids[name] = found[0]
+    return [(name, ids[name]) for name in stack.start_order]
+
+
+def start_verified(docker, action: str, pinned: list[tuple[str, str]], report: dict) -> None:
+    """`docker start` (or `restart`) each verified container ID, never a name."""
+    verb = "restart" if action == "restart" else "start"
+    started = report["started"] = {}
+    for name, container_id in pinned:
+        try:
+            rc, _out, _err = docker.run(verb, container_id)
+        except Failed:
+            rc = 1
+        started[name] = "started" if rc == 0 else "failed"
+    if "failed" in started.values():
+        raise Failed("start_failed", f"docker {verb} failed for a verified container")
+
+
+# --- recovery after an abnormal end (PF-2') ------------------------------------------------
+
+
+def _marker_name(stack_key: str) -> str:
+    return f"compose-{stack_key}.intent"
+
+
+def read_marker(directory: int, stack_key: str, owner: int) -> dict | None:
+    """The stack's marker in the lock directory, or None. Anything but a private,
+    single-link regular file of `owner` that parses exactly is refused: never followed,
+    never read past MARKER_MAX, never changed here."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY
+    try:
+        fd = os.open(_marker_name(stack_key), flags, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Refused("marker_unsafe", f"recovery marker: {type(exc).__name__}") from None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != owner
+            or st.st_nlink != 1
+            or st.st_mode & 0o077
+            or st.st_size > MARKER_MAX
+        ):
+            raise Refused("marker_unsafe", "the recovery marker is not a private file of its own")
+        data = os.read(fd, MARKER_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MARKER_MAX:
+        raise Refused("marker_unsafe", "the recovery marker is too large")
+    try:
+        value = json.loads(data.decode("ascii"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("marker_corrupt", "the recovery marker does not parse") from None
+    if (
+        not isinstance(value, dict)
+        or set(value) != MARKER_KEYS
+        or type(value["v"]) is not int
+        or value["v"] != 1
+        or value["stack"] != stack_key
+        or value["action"] not in (*STARTING, RECOVER)
+        or type(value["pid"]) is not int
+        or value["pid"] <= 0
+        or type(value["started"]) not in (int, float)
+    ):
+        raise Refused("marker_corrupt", "the recovery marker is not one of this stack's")
+    return value
+
+
+class Marker:
+    """This run's marker: written before its first change, removed only on a clean end."""
+
+    def __init__(self, directory: int, stack_key: str, action: str) -> None:
+        self.directory, self.stack_key, self.action = directory, stack_key, action
+        self.written = False
+
+    def write(self) -> None:
+        name = _marker_name(self.stack_key)
+        temporary = name + ".new"
+        body = json.dumps({"v": 1, "stack": self.stack_key, "action": self.action,
+                           "pid": os.getpid(), "started": time.time()}).encode()  # fmt: skip
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        with common.signals_held():
+            try:
+                with contextlib.suppress(FileNotFoundError):  # a stale one: never followed
+                    os.unlink(temporary, dir_fd=self.directory)
+                fd = os.open(temporary, flags, 0o600, dir_fd=self.directory)
+                try:
+                    view = memoryview(body)
+                    while view:
+                        view = view[os.write(fd, view) :]
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(temporary, name, src_dir_fd=self.directory,
+                           dst_dir_fd=self.directory)  # fmt: skip
+            except OSError as exc:
+                raise Refused("marker_unwritable", type(exc).__name__) from None
+        self.written = True
+
+    def clear(self, report: dict) -> None:
+        with common.signals_held():
+            try:
+                os.unlink(_marker_name(self.stack_key), dir_fd=self.directory)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:  # left for the next start to recover: visible, not fatal
+                report["marker"] = "clear_failed: " + type(exc).__name__
+                return
+        report["marker"] = "cleared"
+
+
+def stack_events(docker, stack: Stack, since: float, until: float, timeout: float) -> int:
+    """How many of the stack's container and network events the daemon logged in
+    [since, until] (a truncated or incomplete answer counts as activity). A failed or
+    unreadable answer is never quiet. The daemon keeps only its last events (256 in
+    moby): far more events than that in one window could hide the stack's, which affects
+    only this clean-up heuristic."""
+    try:
+        rc, out, _err = docker.run(
+            "events", "--since", f"{since:.6f}", "--until", f"{until:.6f}",
+            "--format", "{{json .}}", "--filter", "type=container", "--filter", "type=network",
+            timeout=timeout,
+        )  # fmt: skip
+    except Failed:
+        rc, out = 1, ""
+    if rc != 0:
+        raise Failed("settle_failed", "the daemon's events could not be read")
+    if len(out) >= common.MAX_OUTPUT // 4 or (out and not out.endswith("\n")):
+        return 1 << 20  # possibly cut short: never quiet
+    count = 0
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+            kind = event["Type"]
+            attributes = event["Actor"]["Attributes"]
+            name = attributes.get("name")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Failed("settle_failed", "an event could not be read") from None
+        ours = attributes.get("com.docker.compose.project") == stack.project
+        mine = name in stack.start_order if kind == "container" else name in stack.networks
+        if kind in ("container", "network") and (mine or (kind == "container" and ours)):
+            count += 1
+    return count
+
+
+def settle(docker, stack: Stack) -> dict:
+    """Wait until the stack has been quiet for SETTLE_QUIET seconds, or fail closed."""
+    deadline = time.monotonic() + SETTLE_TIMEOUT
+    since = time.time()
+    windows = events = 0
+    while True:
+        if time.monotonic() + SETTLE_QUIET >= deadline:
+            raise Failed("settle_timeout", "the stack did not go quiet")
+        time.sleep(SETTLE_QUIET)
+        until = time.time()
+        if until <= since:
+            raise Failed("settle_failed", "the clock did not advance")
+        budget = max(1.0, deadline - time.monotonic())
+        count = stack_events(docker, stack, since, until, budget)
+        windows += 1
+        events += count
+        if count == 0:
+            return {"windows": windows, "events": events, "quiet": SETTLE_QUIET}
+        since = max(since, until - SETTLE_OVERLAP)
+
+
+def recover(docker, stack: Stack, recovery: dict) -> None:
+    """Settle, then contain against the record as it is now (None removes every
+    sandbox-image container). Under the lock, before any eligibility check."""
+    recovery["settle"] = settle(docker, stack)
+    with common.signals_held():
+        record = current_record()
+        recovery["record"] = record
+        recovery["containment"] = contain(docker, stack, record)
+    if {"remove_failed", "unknown"} & set(recovery["containment"].values()):
+        raise Failed("recovery_failed", "a container on another image may still exist: STOP")
+
+
+def lock_open_by() -> list[dict]:
+    """After a lock timeout: the processes (as /proc shows them to this account) that
+    have the image lock open, with parent PID and command name. Best effort, for the
+    report: a waiter has it open too, and an empty list means unknown. Links are read,
+    never followed."""
+    path = str(common.lock_path(os.geteuid()))
+    found = []
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            descriptors = os.listdir(f"/proc/{entry.name}/fd")
+        except OSError:
+            continue
+        for fd in descriptors:
+            try:
+                target = os.readlink(f"/proc/{entry.name}/fd/{fd}")
+            except OSError:
+                continue
+            if target == path:
+                found.append(_process(int(entry.name)))
+                break
+        if len(found) >= 32:
+            break
+    return sorted(found, key=lambda p: p["pid"])
+
+
+def _process(pid: int) -> dict:
+    try:
+        text = open(f"/proc/{pid}/stat").read()  # noqa: SIM115 - one short read
+        comm = text[text.index("(") + 1 : text.rindex(")")]
+        ppid = int(text[text.rindex(")") + 2 :].split()[1])
+    except (OSError, ValueError, IndexError):
+        return {"pid": pid}
+    return {"pid": pid, "ppid": ppid, "comm": safe(comm, 32)}
 
 
 def _verdict(state: dict, compose_rc: int, reread: str | None) -> None:
@@ -438,16 +782,21 @@ def command(a, report: dict) -> None:
         enforce, reason, account = select(config)
         report.update(enforced=enforce, selection=reason)
         if not enforce:
+            if a.action == RECOVER:
+                raise Refused("not_enforced", "recover is only for an enforced stack")
             image = development_id(docker, config)
             _start(docker, stack, compose_file, env_file, child_env, image, a, report, None)
             return
         if account is None or os.geteuid() != account or os.getuid() != account:
             raise Refused("not_account", "enforced starts run only as the anchor's account")
-        fd = common.account_lock(a.lock_timeout)
+        fd, directory = common.account_lock_in_dir(a.lock_timeout)
         try:
-            image = eligible(docker, config)  # only now, under the lock
-            _start(docker, stack, compose_file, env_file, child_env, image, a, report, config)
+            docker.inherit = (fd,)  # PF-1: every child holds the lock until it has ended
+            run = (docker, stack, compose_file, env_file, child_env)
+            _enforced(run, a, report, config, directory, account)
         finally:
+            docker.inherit = ()
+            os.close(directory)
             os.close(fd)
     finally:
         if private is not None:
@@ -455,17 +804,58 @@ def command(a, report: dict) -> None:
                 shutil.rmtree(private, ignore_errors=True)
 
 
-def _start(docker, stack, compose_file, env_file, child_env, image, a, report, config) -> None:
-    """Compose by `image` (an ID), then the re-read (enforced) and containment. Once
-    Compose has run, every outcome reports what the stack's containers run now."""
-    report["image_id"] = image
-    if a.action in ("start", "restart"):
-        precheck(docker, stack, image)
-    env = dict(child_env, **{VARIABLE: image})
-    argv = compose_argv(docker, stack, compose_file, env_file, a.action, a.force_recreate)
-    rc, stopped = 1, None
+def _enforced(run, a, report, config, directory: int, account: int) -> None:
+    """Under the lock: recover if a marker says an earlier run ended abnormally (or for
+    `recover`), then eligibility, then the start. The marker is removed only by a run
+    that passes, or that recovered cleanly and then stopped before changing anything."""
+    docker, stack = run[0], run[1]
+    found = read_marker(directory, a.stack, account)  # unsafe or corrupt: refused, untouched
+    marker = Marker(directory, a.stack, a.action)
+    if found is not None or a.action == RECOVER:
+        report["recovery"] = {"marker": None if found is None else found["action"]}
+        if found is None:
+            marker.write()  # a failed recover is retried by the next start
+        recover(docker, stack, report["recovery"])
+    if a.action == RECOVER:
+        marker.clear(report)
+        return
+    marker.written = False  # this run's own marker comes before its own first change
     try:
-        rc = run_compose(argv, env, report)
+        image = eligible(docker, config)  # only now, under the lock
+        _start(*run, image, a, report, config, marker)
+    except Refused as exc:
+        # Recovered (or nothing to recover) and stopped before any change of its own: the
+        # marker goes, unless a container check refused, which may be a late create.
+        if not marker.written and not exc.reason.startswith("container_"):
+            marker.clear(report)
+        raise
+    marker.clear(report)
+
+
+def _start(docker, stack, compose_file, env_file, child_env, image, a, report, config,
+           marker=None) -> None:  # fmt: skip
+    """Create by `image` (an ID, `up` only), start the verified container IDs, then the
+    re-read (enforced) and containment. Once anything has changed, every outcome reports
+    what the stack's containers run now."""
+    report["image_id"] = image
+    pinned = None
+    if a.action in ("start", "restart"):
+        pinned = verify(docker, stack, image, refuse=True)  # prevention, before any change
+    if marker is not None:
+        marker.write()  # before the first change
+    rc, stopped, unstarted = 0, None, None
+    try:
+        if a.action == "up":
+            env = dict(child_env, **{VARIABLE: image})
+            argv = compose_argv(docker, stack, compose_file, env_file, "up", a.force_recreate)
+            rc = run_compose(argv, env, report, docker.inherit)
+        if rc == 0:
+            try:
+                if pinned is None:
+                    pinned = verify(docker, stack, image, refuse=False)
+                start_verified(docker, a.action, pinned, report)
+            except Failed as exc:  # nothing unverified was started; contain, then decide
+                unstarted = exc
     except BaseException as exc:  # interrupted or failed: contain first, then decide
         stopped = exc
     # Still under the lock, with signals held: look, and contain.
@@ -484,15 +874,14 @@ def _start(docker, stack, compose_file, env_file, child_env, image, a, report, c
             raise Failed("containment_failed", "a container on another image may still run: STOP")
         raise stopped
     _verdict(state, rc, report.get("reread"))
+    if unstarted is not None:
+        raise unstarted
 
 
 def _reread(docker, config, image: str, report: dict) -> str | None:
     """After the start, still under the lock: the record and the references again. The
     ID containers must run is the record's now (None when it is gone or unsafe)."""
-    try:
-        record = read_record()
-    except Refused:
-        record = None
+    record = current_record()
     if record != image:
         report["reread"] = "record_changed"
         return record
@@ -531,6 +920,8 @@ def main(argv: list[str]) -> int:
     except LockTimeout:
         code = common.EXIT_LOCK_TIMEOUT
         report.update(verdict="failed", reason="lock_timeout", detail="the image lock is held")
+        with contextlib.suppress(Exception):  # who has it open (an orphaned Compose?)
+            report["lock_open_by"] = lock_open_by()
     except Interrupted as exc:
         code = common.EXIT_INTERRUPTED
         report.update(verdict="interrupted", reason="interrupted", detail=safe(str(exc)))

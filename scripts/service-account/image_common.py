@@ -15,13 +15,20 @@ installed M8 interpreter at G1. The sealed kit carries this file with the two to
     the account's own directories its own and private.
   - Root opens the existing file read-only and never creates anything there.
   - Waiting is bounded; after locking, the name must still be the locked file.
+  - The lock belongs to an open file description, not to a process: every process with a
+    descriptor for it holds it, and it is free only when the last of them is closed. The
+    wrapper gives that description to every child it starts while it holds the lock
+    (`Docker.inherit`, compose_gate.py), so a child that outlives a killed wrapper keeps
+    the lock until it ends (U13 P-1, PF-1). Any of them could also drop it for all with
+    `flock(LOCK_UN)`; Docker and Compose never lock descriptors they did not open.
   - This is an accident control within the account (AGENTS.md section 3): it keeps
     the kit's own tools from interleaving. It does not resist the account deliberately
     replacing its own lock between steps; file permissions are the boundary between
     accounts.
 - **Docker calls** (`Docker.run`): `<docker> --host <host> ...` with a fixed environment.
   Each call's child dies with the tool (SIGKILL by parent-death signal), so a call that
-  has not reached the daemon yet cannot be sent after the tool and its lock are gone. It
+  has not reached the daemon yet cannot be sent after the tool is gone; with
+  `inherit` set it also holds the lock until it has ended. It
   runs in its own process group, so a terminal's Ctrl-C reaches only the tool.
   When the tool runs as a program, TERM, INT and HUP are held off while a call runs, so
   the call finishes and the tool knows the state before it handles the signal. A call
@@ -143,11 +150,13 @@ class Docker:
             raise Refused("usage", "--host must be unix:///<absolute socket path>")
         self.exe, self.host, self.timeout = exe, host, timeout
         self.env = dict(CHILD_ENV if env is None else env)
+        # Descriptors every child gets (the held lock, PF-1); none by default.
+        self.inherit: tuple[int, ...] = ()
 
     def argv(self, *args: str) -> list[str]:
         return [self.exe, "--host", self.host, *args]
 
-    def run(self, *args: str) -> tuple[int, str, str]:
+    def run(self, *args: str, timeout: float | None = None) -> tuple[int, str, str]:
         try:
             with signals_held():
                 done = subprocess.run(  # noqa: S603 - fixed argv, absolute executable
@@ -155,10 +164,11 @@ class Docker:
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     env=dict(self.env),
-                    timeout=self.timeout,
+                    timeout=self.timeout if timeout is None else min(timeout, self.timeout),
                     check=False,
                     process_group=0,  # a terminal's Ctrl-C reaches the tool, not the CLI
                     preexec_fn=die_with_parent(),
+                    pass_fds=self.inherit,
                 )
         except subprocess.TimeoutExpired:
             # The CLI was killed; a request it had sent may still complete in the daemon.
@@ -233,7 +243,15 @@ def _flock(fd: int, dir_fd: int, st: os.stat_result, timeout: float) -> None:
 
 
 def _open_lock(account_uid: int, timeout: float, *, create: bool) -> int:
-    """The held lock on RUNTIME_ROOT/<uid>/brandsentinel/image.lock, for every side.
+    """The held lock (see _open_lock_in_dir); its directory is closed."""
+    lock, directory = _open_lock_in_dir(account_uid, timeout, create=create)
+    os.close(directory)
+    return lock
+
+
+def _open_lock_in_dir(account_uid: int, timeout: float, *, create: bool) -> tuple[int, int]:
+    """The held lock on RUNTIME_ROOT/<uid>/brandsentinel/image.lock, for every side, and
+    a descriptor for its checked directory (the caller closes both).
 
     The path is the same for the account and for root, so they always lock the same file:
     it is never taken from XDG_RUNTIME_DIR. From the trusted chain root, every directory
@@ -272,14 +290,27 @@ def _open_lock(account_uid: int, timeout: float, *, create: bool) -> int:
         except BaseException:
             os.close(lock)
             raise
-        return lock
+        fd, directory = -1, fd
+        return lock, directory
     finally:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
 
 
 def account_lock(timeout: float) -> int:
     """The account's own lock, created if missing."""
     return _open_lock(os.geteuid(), timeout, create=True)
+
+
+def lock_path(account_uid: int) -> Path:
+    """Where the account's lock is (for reports; the lock itself is opened by the walk)."""
+    return RUNTIME_ROOT / str(account_uid) / LOCK_DIR / LOCK_NAME
+
+
+def account_lock_in_dir(timeout: float) -> tuple[int, int]:
+    """The account's own lock, created if missing, and its checked private directory
+    (where compose_gate keeps its recovery marker)."""
+    return _open_lock_in_dir(os.geteuid(), timeout, create=True)
 
 
 def root_lock(account_uid: int, timeout: float) -> int:
