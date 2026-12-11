@@ -689,13 +689,10 @@ A pre-start tag check followed by `compose up` is a time-of-check/time-of-use ra
   - A marker beside the lock is written before the first change and removed only on a clean end.
   - The next enforced start, or `recover`, first settles: no event of the stack for a provisional 2 s, with a bounded, fail-closed timeout. It then contains against the current record, under the lock and before any check.
   - Settling is a clean-up heuristic; no security property depends on it.
-  - **One previously stopping case now passes:** with a marker present, a `start`/`restart` that finds a proxy on a non-record image removes it in recovery and can then pass. Without a marker it still refuses. Nothing on a non-record image is started; the justification and a one-line alternative (stop after removing) are on the residual page, for the owner.
-- **Residuals for owner decision (not accepted):**
-  - a start requested under an approval that is withdrawn right after, completing in the daemon afterwards (the "no mid-run revocation" question, separately for failed and superseded images);
-  - the G8 rollback start outside the wrapper, preceded now by a wrapped `recover`;
-  - an orphaned lock holder delaying a withdrawal;
-  - an interrupted recreate leaving the record-image container only under a temporary name (availability).
-- **Kit v22 must bind this candidate** and model the new start sequence (`up --no-start`, starts by ID, `recover`).
+  - **Debris versus anomaly (revision 2, 2026-12-11):** with a marker present, recovery removes a never-started wrong-image container without force and the start continues; a wrong-image container that had run is removed and the start stops (`recovery_anomaly`); every later start refuses (`review_pending`) until an operator runs `recover`. Without a marker, `start`/`restart` still refuse. Nothing on a non-record image is started either way.
+- **Owner decisions (2026-12-11, in principle, pending the validations assigned on the residual page):** accepted: no instantaneous revocation for an ordinary approved-to-approved transition; settling as a heuristic with the bounded event history disclosed; an orphaned lock holder and temporary-name containers as availability limits; the accident-control boundary; automatic recovery of debris. Not accepted: continued execution of an image withdrawn because it failed (a bounded withdrawal procedure is proposed there). Conditional: the G8 rollback start outside the wrapper (a procedural correction is proposed there: the rollback's own start through the wrapper, before the code exchange; M8's later unwrapped Compose is unchanged); the tmpfs marker and daemon-restart behaviour.
+- **Order:** P-1 real-daemon validation on a scratch daemon, then kit v22 bound to the validated P-1 commit, then r9 (including SP3 on that commit), then U13 acceptance and the pull request whose head is that commit. Nothing merges before r9 and SP3 pass on it.
+- **Kit v22 must bind the validated candidate** and model the new start sequence (`up --no-start`, starts by ID, `recover`, `recovery_anomaly`).
 
 ### Activation sequence (option C; directional)
 

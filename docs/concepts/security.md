@@ -114,7 +114,9 @@ U13 P-1 (development-tested offline only):
   starts until the last one ends (development starts and `stop`, `down`, `ps` and `logs`
   take no lock).
 - After an abnormal end, the next start first waits for the stack to go quiet, then
-  removes containers that are not on the record's ID.
+  removes containers that are not on the record's ID. If one of them had ever run, the
+  start stops, and every later start refuses until an operator runs `recover`
+  (`recovery_anomaly`, `review_pending`); never-started debris does not stop it.
 
 The lock cannot cover work the daemon has already accepted. A start requested before an
 approval is withdrawn can still complete after the withdrawal. Whether that counts

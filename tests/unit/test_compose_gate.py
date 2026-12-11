@@ -128,9 +128,11 @@ STUB = textwrap.dedent(
         st.setdefault("labels", {{}})[name] = [project, service]
         st.setdefault("gen", {{}})[name] = st.get("gen", {{}}).get(name, 0) + 1
         st.setdefault("running", {{}}).pop(name, None)
+        st.setdefault("ever", {{}}).pop(name, None)
     def started(name, how):
         st.setdefault("started", []).append([name, st["containers"][name], how])
         st.setdefault("running", {{}})[name] = True
+        st.setdefault("ever", {{}})[name] = True
     SERVICE = {{"bs-egress-proxy": "egress-proxy", "bs-lab-proxy": "lab-proxy",
                "bs-lab-sandbox-proxy": "lab-sandbox-proxy", "bs-lab-web": "lab-web"}}
     # A daemon-side completion of an earlier, killed operation ("late"): it lands just
@@ -172,7 +174,11 @@ STUB = textwrap.dedent(
         if name is None:
             sys.stderr.write("Error: No such container: " + args[4] + "\\n")
             sys.exit(1)
-        if "{{{{.Id}}}}" in args[3]:
+        if "{{{{.State.StartedAt}}}}" in args[3]:
+            at = ("2026-12-11T10:00:00.123456789Z" if st.get("ever", {{}}).get(name)
+                  else "0001-01-01T00:00:00Z")
+            print(cid(name) + " " + st["containers"][name] + " " + at)
+        elif "{{{{.Id}}}}" in args[3]:
             print(cid(name) + " " + st["containers"][name])
         else:
             print(st["containers"][name])
@@ -192,6 +198,14 @@ STUB = textwrap.dedent(
         if window == "fail":
             sys.stderr.write("error during connect\\n")
             sys.exit(1)
+        if isinstance(window, dict):  # {{"sleep": s}} or {{"filler": n bytes of unrelated events}}
+            time.sleep(window.get("sleep", 0))
+            if window.get("filler"):
+                line = json.dumps({{"Type": "network", "Action": "connect",
+                                   "Actor": {{"ID": "x", "Attributes": {{"name": "other"}}}}}})
+                line = line + " " * (window.get("width", 256) - len(line) - 1)
+                sys.stdout.write((line + "\\n") * (window["filler"] // len(line + "\\n")))
+            window = []
         if window == "garbage":
             print("{{not json")
         elif window == "partial":  # an answer cut off at a line boundary, without its end
@@ -217,7 +231,15 @@ STUB = textwrap.dedent(
     elif args[0] == "rm":
         if st.get("rm_fails"):
             sys.exit(1)
-        name = by_id(args[2])
+        force = args[1] == "--force"
+        name = by_id(args[2] if force else args[1])
+        if not force and name is not None and name in st.get("start_on_rm", []):
+            started(name, "late")  # a late start completing just before the removal
+        if not force and name is not None and st.get("running", {{}}).get(name):
+            save()
+            sys.stderr.write("Error response from daemon: cannot remove container: "
+                             "container is running: stop the container before removing\\n")
+            sys.exit(1)
         if name is not None:
             st["containers"].pop(name, None)
             st.get("running", {{}}).pop(name, None)
@@ -1694,7 +1716,7 @@ def test_a_marker_makes_the_next_start_settle_and_contain_before_its_checks(
     env.record(B7)
     plant_marker(env)
     daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
-                        event_windows=[[cev("bs-lab-proxy", "start")], []])  # fmt: skip
+                        event_windows=[[cev("bs-lab-proxy", "create")], []])  # fmt: skip
     code, report = env.run(daemon, "up", capsys=capsys)
     assert code == 0, report
     order = kinds(daemon)
@@ -1747,9 +1769,23 @@ def test_a_withdrawal_between_interrupted_operations_removes_and_refuses(env, ca
     plant_marker(env)
     daemon = env.daemon(containers={"bs-lab-proxy": M8, "bs-lab-sandbox-proxy": M8},
                         labels=LAB_LABELS)  # fmt: skip
+    ever_started(daemon, "bs-lab-proxy", "bs-lab-sandbox-proxy")  # they had run
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_anomaly")
+    assert set(report["recovery"]["containment"].values()) == {"removed_started"}
+    assert daemon.compose_calls() == [] and started_images(daemon) == []
+    assert json.loads(marker(env).read_text())["action"] == "review"
+
+
+def test_withdrawn_never_started_debris_is_removed_and_the_start_refuses(env, capsys, fast_settle):
+    env.enforce()
+    env.record(None)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS)
     code, report = env.run(daemon, "up", capsys=capsys)
     assert (code, report["reason"]) == (3, "record_missing")
-    assert set(report["recovery"]["containment"].values()) == {"removed"}
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed"
+    assert report["recovery"]["anomaly"] == []
     assert daemon.compose_calls() == [] and started_images(daemon) == []
     assert not marker(env).exists()  # recovered and nothing of its own was done
 
@@ -2082,6 +2118,172 @@ def test_an_up_that_leaves_lab_web_on_another_image_starts_nothing(env, capsys):
     code, report = env.run(daemon, "up", capsys=capsys)
     assert (code, report["reason"]) == (4, "container_not_eligible"), report
     assert started_images(daemon) == []
+
+
+# r2: recovery distinguishes debris from an execution anomaly; settling's completeness
+
+
+def ever_started(daemon: Daemon, *names: str) -> None:
+    daemon.update(ever={n: True for n in names}, running={n: True for n in names})
+
+
+@pytest.mark.parametrize("action", ["up", "start", "restart"])
+def test_a_recovery_that_removes_a_started_wrong_image_container_stops(
+    env, capsys, fast_settle, action
+):
+    # A marker attests an interrupted operation, not where every container came from: a
+    # wrong-image container that has run is removed, then the start stops for review.
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8, "bs-lab-sandbox-proxy": B7},
+                        labels=LAB_LABELS)  # fmt: skip
+    ever_started(daemon, "bs-lab-proxy")
+    code, report = env.run(daemon, action, capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_anomaly"), report
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed_started"
+    assert report["recovery"]["anomaly"] == ["bs-lab-proxy"]
+    evidence = report["recovery"]["removed"]["bs-lab-proxy"]
+    assert evidence["image"] == M8 and len(evidence["id"]) == 64
+    assert evidence["started_at"] != "0001-01-01T00:00:00Z"
+    assert "bs-lab-proxy" not in daemon.state["containers"]
+    assert daemon.compose_calls() == [] and started_images(daemon) == []
+    assert "image" not in kinds(daemon)  # stopped before eligibility
+    assert json.loads(marker(env).read_text())["action"] == "review"
+
+
+def test_never_started_debris_is_removed_and_the_start_continues(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS)
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed"
+    assert report["recovery"]["anomaly"] == []
+    rm = [c["argv"][2:] for c in daemon.calls if c["argv"][2:3] == ["rm"]]
+    assert len(rm[0]) == 2 and len(rm[0][1]) == 64  # by its ID, without force
+    assert M8 not in started_images(daemon) and not marker(env).exists()
+
+
+def test_a_start_landing_between_inspection_and_removal_is_an_anomaly(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
+                        start_on_rm=["bs-lab-proxy"])  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_anomaly"), report
+    assert report["recovery"]["containment"]["bs-lab-proxy"] == "removed_started"
+    assert "bs-lab-proxy" not in daemon.state["containers"]
+    assert daemon.compose_calls() == []
+
+
+def test_recover_removes_a_started_wrong_image_container_and_reports_it(env, capsys, fast_settle):
+    # `recover` is the containment step itself (no start follows): it passes and names it.
+    env.enforce()
+    env.record(None)
+    daemon = env.daemon(containers=dict(LAB_ON_B7), labels=LAB_LABELS)
+    ever_started(daemon, "bs-lab-proxy", "bs-lab-sandbox-proxy")
+    code, report = env.run(daemon, "recover", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["anomaly"] == ["bs-lab-proxy", "bs-lab-sandbox-proxy"]
+    assert daemon.sandbox_containers() == {}
+
+
+def test_after_an_anomaly_only_recover_lets_starts_continue(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS)
+    ever_started(daemon, "bs-lab-proxy")
+    assert env.run(daemon, "up", capsys=capsys)[0] == 4
+    before = len(daemon.calls)
+    for action in ("up", "start", "restart"):
+        code, report = env.run(daemon, action, capsys=capsys)
+        assert (code, report["reason"]) == (3, "review_pending"), (action, report)
+    assert len(daemon.calls) == before  # refused before any Docker call
+    code, report = env.run(daemon, "recover", capsys=capsys)  # the operator, after review
+    assert code == 0 and report["recovery"]["marker"] == "review", report
+    assert not marker(env).exists()
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0 and "recovery" not in report, report
+    assert M8 not in started_images(daemon)
+
+
+def test_a_failed_removal_with_an_anomaly_is_a_recovery_failure(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS, rm_fails=True)
+    ever_started(daemon, "bs-lab-proxy")
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_failed"), report
+    assert json.loads(marker(env).read_text())["action"] == "up"  # recovered next time
+    assert daemon.compose_calls() == []
+
+
+def test_an_uninspectable_container_in_recovery_is_never_taken_for_debris(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
+                        inspect_fails=["bs-lab-proxy"])  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "recovery_failed"), report
+    rm = [c["argv"][2:] for c in daemon.calls if c["argv"][2:3] == ["rm"]]
+    assert rm and all(r[1] == "--force" for r in rm)  # no unforced, unverified removal
+    assert daemon.compose_calls() == []
+
+
+def test_an_answer_of_exactly_max_output_bytes_is_complete(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(event_windows=[{"filler": 64 * 1024}])  # 256 lines of 256 bytes
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["settle"]["windows"] == 1
+
+
+def test_a_long_complete_answer_of_unrelated_events_is_quiet(env, capsys, fast_settle):
+    # Completeness is judged on the bytes Docker returned, not on the answer's length:
+    # 20 KiB of other containers' events, complete, is a quiet window for this stack.
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    daemon = env.daemon(event_windows=[{"filler": 20 * 1024}])
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert code == 0, report
+    assert report["recovery"]["settle"]["windows"] == 1
+
+
+def test_an_answer_truncated_exactly_at_a_line_end_is_never_quiet(env, capsys, fast_settle):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    # 256-byte lines: the 64 KiB cut lands exactly at the end of a line.
+    daemon = env.daemon(containers={"bs-lab-proxy": M8}, labels=LAB_LABELS,
+                        event_windows=[{"filler": 80 * 1024}] * 200)  # fmt: skip
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "settle_timeout"), report
+    assert daemon.compose_calls() == [] and "rm" not in kinds(daemon)
+
+
+def test_an_event_query_never_outlives_the_settle_budget_by_more_than_a_second(
+    env, capsys, monkeypatch
+):
+    env.enforce()
+    env.record(B7)
+    plant_marker(env)
+    monkeypatch.setattr(env.wrapper, "SETTLE_QUIET", 0.05)
+    monkeypatch.setattr(env.wrapper, "SETTLE_TIMEOUT", 0.3)
+    daemon = env.daemon(event_windows=[{"sleep": 10}])
+    began = time.monotonic()
+    code, report = env.run(daemon, "up", capsys=capsys)
+    assert (code, report["reason"]) == (4, "settle_failed"), report
+    assert time.monotonic() - began < 3  # 0.3 s budget, at least 1 s per query, overhead
+    assert daemon.compose_calls() == []
 
 
 # static: the start by ID stands in for Compose's start only while these stacks need nothing

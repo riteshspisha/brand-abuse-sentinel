@@ -79,7 +79,8 @@ only: development starts and `stop`, `down`, `ps` and `logs` take no lock. If an
 orphaned process keeps the lock, every holder waits and times out (exit 7; the report
 lists the processes that have the lock open, waiters included; empty means unknown):
 end that process, then `recover`. A recovery holds the lock while it settles (at most
-about SETTLE_TIMEOUT seconds plus one bounded event query). What the
+about SETTLE_TIMEOUT seconds plus 1 s: each event query is bounded by the time left, but
+never by less than 1 s). What the
 lock cannot cover is the daemon: a request already sent may complete after every
 client has ended (service times up to about 0.8 s were measured).
 
@@ -93,10 +94,20 @@ interruption (not a reboot: the directory is on tmpfs, and a reboot also ends th
 daemon's work). A start that finds it first recovers, under the lock and before any
 check: it waits until the stack is quiet (no container or network event of the stack
 for SETTLE_QUIET seconds, by bounded `docker events --since --until` windows that
-overlap), then contains against the record as it is now. A failed or unreadable event
-query is `settle_failed`, no quiet window within SETTLE_TIMEOUT is `settle_timeout`,
+overlap), then contains against the record as it is now. An answer is complete only if
+the CLI wrote at most MAX_OUTPUT bytes and it ends with a newline; anything else counts
+as activity. A failed or unreadable event query is `settle_failed`, no quiet window
+observed by the deadline is `settle_timeout`,
 and a containment that leaves anything unknown is `recovery_failed` (exit 4 each,
-marker kept, nothing started). A marker that is not a private, single-link regular file
+marker kept, nothing started). Recovery tells debris from an anomaly: a wrong-image
+container that never started is removed without force (the daemon refuses that for a
+running one) and the start continues; one that had started, or was running when
+removed, is removed by force, and the start then stops (`recovery_anomaly`, exit 4) for
+an operator's review: the marker attests an interrupted operation, not where every
+container came from. The marker then says `review`, and every start refuses
+(`review_pending`, exit 3) until an operator runs `recover`. Recovery removes by the
+inspected container ID and reports each removed container's ID, image ID and start
+time (`recovery.removed`). A marker that is not a private, single-link regular file
 of the account, or does not parse exactly, is refused (`marker_unsafe`,
 `marker_corrupt`, exit 3) and left as it is, for the operator. `recover` does only this,
 with or without a marker, and writes one first, so a failed `recover` is retried by the
@@ -184,6 +195,7 @@ SETTLE_QUIET = 2.0
 SETTLE_TIMEOUT = 60.0
 SETTLE_OVERLAP = 0.5
 MARKER_MAX = 4096
+NEVER_STARTED = "0001-01-01T00:00:00Z"  # Docker's StartedAt of a container never started
 MARKER_KEYS = frozenset({"v", "stack", "action", "pid", "started"})
 
 
@@ -222,6 +234,7 @@ STACKS = {
 UP = ("up", "--no-start", "--no-build", "--pull", "never")
 STARTING = ("up", "start", "restart")
 RECOVER = "recover"
+REVIEW = "review"  # a marker that stops every start until an operator runs `recover`
 NOT_STARTING = {"stop": ("stop",), "down": ("down",), "ps": ("ps", "--all"),
                 "logs": ("logs", "--no-color", "--tail", LOG_LINES)}  # fmt: skip
 COMPOSE_ARGS = {"up": UP, **NOT_STARTING}
@@ -436,15 +449,24 @@ def stack_containers(docker, stack: Stack) -> tuple[list[str], bool]:
     return list(dict.fromkeys(found)), complete
 
 
-def contain(docker, stack: Stack, expected: str | None) -> dict:
+def contain(docker, stack: Stack, expected: str | None, *, classify: bool = False,
+            removed: dict | None = None) -> dict:  # fmt: skip
     """Each sandbox-image container of the stack: "ok" (on `expected`), "absent",
     "removed" (it ran another image and was removed), "remove_failed" or "unknown".
     With no expected ID (the approval was withdrawn), every one present is removed.
-    A Docker failure on one container never stops the others from being checked."""
+    A Docker failure on one container never stops the others from being checked.
+
+    With `classify` (recovery), a removal says whether the container had ever started:
+    "removed" is debris that never ran (created but never started, removed without
+    force, which the daemon refuses for a running container); "removed_started" had
+    started, or was running when removed: an execution anomaly, not debris. In recovery,
+    removal goes by the inspected container ID, and `removed` receives each removed
+    container's ID, image ID and start time, for the operator's review."""
     names, complete = stack_containers(docker, stack)
     state = {} if complete else {"(listing)": "unknown"}
     for name in names:
-        current = _image_of(docker, name)
+        found = _identity(docker, name)
+        current = found if isinstance(found, str) else found[1]
         if current == "absent":
             if name in stack.containers:
                 state[name] = "absent"
@@ -452,27 +474,44 @@ def contain(docker, stack: Stack, expected: str | None) -> dict:
         if expected is not None and current == expected:
             state[name] = "ok"
             continue
+        known = not isinstance(found, str)
+        target = found[0] if classify and known else name  # by the inspected ID in recovery
+        if classify and removed is not None and known:
+            removed[name] = {"id": found[0], "image": found[1], "started_at": safe(found[2], 40)}
+        ran = not classify or not known or found[2] != NEVER_STARTED
+        if not ran:
+            with contextlib.suppress(Failed):
+                docker.run("rm", target)  # never forced: fails if it started meanwhile
+            if _image_of(docker, target) == "absent":
+                state[name] = "removed"
+                continue
+            ran = True
         with contextlib.suppress(Failed):
-            docker.run("rm", "--force", name)
-        state[name] = "removed" if _image_of(docker, name) == "absent" else "remove_failed"
+            docker.run("rm", "--force", target)
+        gone = _image_of(docker, target) == "absent"
+        state[name] = ("removed_started" if classify else "removed") if gone else "remove_failed"
     return state
 
 
-def _identity(docker, container: str) -> tuple[str, str] | str:
-    """(container ID, image ID), "absent", or "unknown" (any other answer or failure)."""
+def _identity(docker, container: str) -> tuple[str, str, str] | str:
+    """(container ID, image ID, start time as Docker reports it), "absent", or "unknown"
+    (any other answer or failure). A start time other than Docker's zero time
+    (NEVER_STARTED) counts as started: an unrecognised answer is never taken for debris."""
     try:
-        rc, out, err = docker.run("container", "inspect", "--format", "{{.Id}} {{.Image}}",
-                                  container)  # fmt: skip
+        rc, out, err = docker.run(
+            "container", "inspect", "--format", "{{.Id}} {{.Image}} {{.State.StartedAt}}",
+            container,
+        )  # fmt: skip
     except Failed:
         return "unknown"
     if rc != 0:
         return "absent" if "No such" in err else "unknown"
     parts = out.split()
-    if len(parts) != 2 or not CONTAINER_ID.fullmatch(parts[0]):
+    if len(parts) != 3 or not CONTAINER_ID.fullmatch(parts[0]):
         return "unknown"
     if not common.IMAGE_ID.fullmatch(parts[1]):
         return "unknown"
-    return parts[0], parts[1]
+    return parts[0], parts[1], parts[2]
 
 
 def verify(docker, stack: Stack, image: str, *, refuse: bool) -> list[tuple[str, str]]:
@@ -495,7 +534,7 @@ def verify(docker, stack: Stack, image: str, *, refuse: bool) -> list[tuple[str,
             if name in stack.containers:
                 raise error("container_missing", "a sandbox-image service has no container (up)")
             continue
-        container_id, current = found
+        container_id, current, _started_at = found
         if current != image:
             raise error("container_not_eligible",
                         "a sandbox-image container runs another image ID (use up)")  # fmt: skip
@@ -573,7 +612,7 @@ def read_marker(directory: int, stack_key: str, owner: int) -> dict | None:
         or type(value["v"]) is not int
         or value["v"] != 1
         or value["stack"] != stack_key
-        or value["action"] not in (*STARTING, RECOVER)
+        or value["action"] not in (*STARTING, RECOVER, REVIEW)
         or type(value["pid"]) is not int
         or value["pid"] <= 0
         or type(value["started"]) not in (int, float)
@@ -632,17 +671,17 @@ def stack_events(docker, stack: Stack, since: float, until: float, timeout: floa
     moby): far more events than that in one window could hide the stack's, which affects
     only this clean-up heuristic."""
     try:
-        rc, out, _err = docker.run(
+        rc, out, _err, size = docker.run_sized(
             "events", "--since", f"{since:.6f}", "--until", f"{until:.6f}",
             "--format", "{{json .}}", "--filter", "type=container", "--filter", "type=network",
             timeout=timeout,
         )  # fmt: skip
     except Failed:
-        rc, out = 1, ""
+        rc, out, size = 1, "", 0
     if rc != 0:
         raise Failed("settle_failed", "the daemon's events could not be read")
-    if len(out) >= common.MAX_OUTPUT // 4 or (out and not out.endswith("\n")):
-        return 1 << 20  # possibly cut short: never quiet
+    if size > common.MAX_OUTPUT or (out and not out.endswith("\n")):
+        return 1 << 20  # cut short, or not ended by a newline: never quiet
     count = 0
     for line in out.splitlines():
         if not line.strip():
@@ -689,8 +728,12 @@ def recover(docker, stack: Stack, recovery: dict) -> None:
     with common.signals_held():
         record = current_record()
         recovery["record"] = record
-        recovery["containment"] = contain(docker, stack, record)
-    if {"remove_failed", "unknown"} & set(recovery["containment"].values()):
+        recovery["removed"] = {}
+        recovery["containment"] = contain(docker, stack, record, classify=True,
+                                          removed=recovery["removed"])  # fmt: skip
+    states = recovery["containment"]
+    recovery["anomaly"] = sorted(n for n, s in states.items() if s == "removed_started")
+    if {"remove_failed", "unknown"} & set(states.values()):
         raise Failed("recovery_failed", "a container on another image may still exist: STOP")
 
 
@@ -811,14 +854,28 @@ def _enforced(run, a, report, config, directory: int, account: int) -> None:
     docker, stack = run[0], run[1]
     found = read_marker(directory, a.stack, account)  # unsafe or corrupt: refused, untouched
     marker = Marker(directory, a.stack, a.action)
+    if found is not None and found["action"] == REVIEW and a.action != RECOVER:
+        # An earlier recovery removed a container that had run: only `recover`, run by an
+        # operator after review, clears this (accident control, like the lock).
+        raise Refused("review_pending", "a recovery anomaly awaits review: run recover")
     if found is not None or a.action == RECOVER:
         report["recovery"] = {"marker": None if found is None else found["action"]}
         if found is None:
             marker.write()  # a failed recover is retried by the next start
         recover(docker, stack, report["recovery"])
     if a.action == RECOVER:
-        marker.clear(report)
+        marker.clear(report)  # the containment step itself: it reports any anomaly
         return
+    if report.get("recovery", {}).get("anomaly"):
+        # A marker attests an interrupted operation, not where every container came from:
+        # a wrong-image container that had run is removed, and nothing starts until an
+        # operator has reviewed it and run `recover` (the marker becomes REVIEW).
+        marker.action = REVIEW
+        try:
+            marker.write()  # sticky: every start refuses until `recover`
+        except Refused:
+            report["marker"] = "review_unwritable"
+        raise Failed("recovery_anomaly", "a container on another image had run: STOP, review")
     marker.written = False  # this run's own marker comes before its own first change
     try:
         image = eligible(docker, config)  # only now, under the lock

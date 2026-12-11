@@ -157,6 +157,12 @@ class Docker:
         return [self.exe, "--host", self.host, *args]
 
     def run(self, *args: str, timeout: float | None = None) -> tuple[int, str, str]:
+        rc, out, err, _size = self.run_sized(*args, timeout=timeout)
+        return rc, out, err
+
+    def run_sized(self, *args: str, timeout: float | None = None) -> tuple[int, str, str, int]:
+        """As run, plus how many bytes the CLI wrote on stdout (more than MAX_OUTPUT means
+        the text returned is cut short)."""
         try:
             with signals_held():
                 done = subprocess.run(  # noqa: S603 - fixed argv, absolute executable
@@ -179,7 +185,7 @@ class Docker:
             raise Failed("docker_unavailable", type(exc).__name__) from None
         out = done.stdout[:MAX_OUTPUT].decode("utf-8", "replace")
         err = done.stderr[:MAX_OUTPUT].decode("utf-8", "replace")
-        return done.returncode, out, err
+        return done.returncode, out, err, len(done.stdout)
 
     def resolve(self, ref: str) -> str | None:
         """The ID `ref` names now, or None if it names nothing."""

@@ -360,7 +360,18 @@ repeating steps 4-9.
    or `recovery_failed` (exit 4) leave the marker: find the cause, then run `recover`
    (it writes a marker first, so a failed `recover` is retried by the next start, and it
    only removes proxy containers not on the record's ID, so it is safe at any time). A
-   recovery holds the lock while it settles (at most about 60 s plus one event query).
+   recovery holds the lock while it settles (at most about 61 s).
+
+   **`recovery_anomaly`** (exit 4): recovery removed a proxy container on another image
+   that had run (`recovery.anomaly` names it; `recovery.removed` gives its container ID,
+   image ID and start time; `recovery.record` is the record's ID). Nothing was started,
+   and every start now refuses with `review_pending` (exit 3). Find out what it ran and
+   for how long: the image ID against the approval history (the previous, superseded
+   image after an interrupted `up` that followed an activation is the common, benign case;
+   a withdrawn or failed image is not), the account's service log for sandbox stages in
+   that time (U14 refuses stages while the proxy is not on the record's ID), and whether an
+   orphaned Compose process or a manual start explains it. Then run the wrapped `recover`
+   for that stack, which clears the review, and start again.
    `marker: clear_failed` in a passing report means the marker stayed: the next start
    recovers again. During a busy `run`
    the sandbox stack may not settle: retry after the run. A marker the wrapper refuses
