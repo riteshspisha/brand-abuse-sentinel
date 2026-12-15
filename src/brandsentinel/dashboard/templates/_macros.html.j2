@@ -1,0 +1,15 @@
+{% macro mark(m) %}<span class="state"><span class="mark {{ m.mark_class }}" aria-hidden="true"></span> {{ m.word }}</span>{% endmacro %}
+
+{% macro val(text) %}<bdi class="v">{{ text }}</bdi>{% endmacro %}
+
+{% macro code(text) %}<bdi class="v mono">{{ text }}</bdi>{% endmacro %}
+
+{% macro time(t) %}{% if t.datetime %}<time datetime="{{ t.datetime }}">{{ t.text }}</time>{% else %}unknown{% endif %}{% endmacro %}
+
+{% macro name(n) %}<span class="name mono"><bdi class="v">{{ n.ascii }}</bdi>{% if n.idn %} <span class="idn">IDN</span>{% endif %}</span>{% if n.unicode %}<br><span class="name-alt">Displayed form, may contain look-alike characters: <bdi class="v mono">{{ n.unicode }}</bdi></span>{% endif %}{% endmacro %}
+
+{% macro chips(items) %}{% if items %}<ul class="chips">{% for x in items %}<li class="chip mono"><bdi class="v">{{ x }}</bdi></li>{% endfor %}</ul>{% else %}<span class="muted">none</span>{% endif %}{% endmacro %}
+
+{% macro snapshot_line(info, not_live) %}<p class="page-sub">Recorded at {{ time(info.created) }}, {{ info.age }} ago. {{ not_live }}</p>{% endmacro %}
+
+{% macro tree(nodes) %}<ul class="tree">{% for n in nodes %}<li><bdi class="v mono">{{ n.key }}</bdi>{% if n.text is not none %}: <bdi class="v mono">{{ n.text }}</bdi>{% endif %}{% if n.children %}{{ tree(n.children) }}{% endif %}{% if n.note %} <span class="note">({{ n.note }})</span>{% endif %}</li>{% endfor %}</ul>{% endmacro %}

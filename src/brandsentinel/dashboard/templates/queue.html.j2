@@ -1,0 +1,62 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Queue{% endblock %}
+{% block nav_queue %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Queue</h1>
+{{ m.snapshot_line(info, V.not_live) }}
+<p class="disclaimer">{{ q.disclaimer }}</p>
+
+{% macro rows_table(rows, caption) %}
+<div class="region" role="region" aria-label="{{ caption }}" tabindex="0">
+<table class="grid">
+  <caption>{{ caption }}</caption>
+  <thead><tr>
+    <th scope="col">Case</th><th scope="col">Name</th><th scope="col">Priority</th><th scope="col" class="num">Score</th>
+    <th scope="col">Category</th><th scope="col">Name match</th><th scope="col">Sources</th><th scope="col">Engine labels and flags</th>
+    <th scope="col">Analyst verdict</th><th scope="col">Status</th><th scope="col">First and last seen</th><th scope="col">Scored at</th>
+  </tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <th scope="row"><a href="{{ links.case(r.case_id) }}">#{{ r.case_id }}</a></th>
+      <td>{{ m.name(r.name) }}</td>
+      <td>{% if r.priority %}<span class="pri {{ r.priority_class }}">{{ m.code(r.priority) }}</span>{% else %}{{ m.mark(q.not_scored) }}{% endif %}</td>
+      <td class="num">{{ r.score }}</td>
+      <td>{{ m.code(r.category) if r.category else "" }}</td>
+      <td>{{ m.code(r.match_strength) }}</td>
+      <td>{{ m.chips(r.sources) }}</td>
+      <td>{{ m.chips(r.policy_labels + r.flags) }}</td>
+      <td>{% if r.verdict %}{{ m.code(r.verdict) }}{% else %}<span class="muted">No analyst verdict</span>{% endif %}</td>
+      <td>{{ m.code(r.status) }}</td>
+      <td>{{ m.time(r.first_seen) }}<br>{{ m.time(r.last_seen) }}</td>
+      <td>{% if r.priority %}{{ m.time(r.scored_at) }}{% else %}<span class="muted">not scored</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+
+<section aria-labelledby="h-scored">
+  <h2 id="h-scored" class="eyebrow">Scored · {{ q.scored | length }}</h2>
+  {% if q.scored %}{{ rows_table(q.scored, "Scored cases, highest priority first") }}{% else %}<p class="muted">No scored cases in this snapshot.</p>{% endif %}
+</section>
+
+<section aria-labelledby="h-unscored">
+  <h2 id="h-unscored" class="eyebrow">Not scored yet · {{ q.unscored | length }}</h2>
+  <p class="note">{{ q.not_scored.means }}</p>
+  {% if q.unscored %}{{ rows_table(q.unscored, "Cases not scored yet") }}{% else %}<p class="muted">No unscored cases in this snapshot.</p>{% endif %}
+</section>
+
+{% if q.unreadable %}
+<section aria-labelledby="h-unreadable">
+  <h2 id="h-unreadable" class="eyebrow">Cannot be read by this version · {{ q.unreadable | length }}</h2>
+  <ul>
+  {% for u in q.unreadable %}
+    <li><a href="{{ links.case(u.case_id) }}">#{{ u.case_id }}</a> {{ m.name(u.name) }} · {{ m.mark(u.state) }} · {{ u.reason }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

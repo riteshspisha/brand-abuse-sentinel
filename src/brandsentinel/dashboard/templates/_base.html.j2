@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{ csp }}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}BrandSentinel{% endblock %} · BrandSentinel</title>
+<style>{{ css }}</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="page-head">
+  <p class="eyebrow">BrandSentinel · analyst workspace</p>
+  {% if info %}
+  <p class="banner{% if info.mode == 'development' %} banner-dev{% endif %}">{{ info.banner }}{% if info.same_owner_allowed %} Same-owner check relaxed for development.{% endif %}</p>
+  {% endif %}
+</header>
+<nav class="rail" aria-label="Sections">
+  <p class="rail-group">Work</p>
+  <ul>
+    <li><a href="{{ links.queue() }}"{% block nav_queue %}{% endblock %}>Queue</a></li>
+  </ul>
+  <p class="rail-group">Not built yet</p>
+  <ul class="rail-planned">
+    {% for item in V.not_built %}
+    <li>{{ item }}</li>
+    {% endfor %}
+  </ul>
+</nav>
+<main id="main" class="page" tabindex="-1">
+{% block main %}{% endblock %}
+</main>
+{% if info %}
+<footer class="footer">
+  <p class="prov mono">Snapshot {{ info.snapshot_id }} · {{ info.mode }} · schema v{{ info.schema_version }} · {{ info.package_version }} at {{ info.code_commit }} · policy {{ info.policy_version }} (policy file {{ info.policy_sha256[:12] }}, rules file {{ info.rules_sha256[:12] }}) · registry {{ info.registry_digest[:16] }} · exporter {{ info.exporter }} · words from {{ V.contract }}</p>
+</footer>
+{% endif %}
+</body>
+</html>
