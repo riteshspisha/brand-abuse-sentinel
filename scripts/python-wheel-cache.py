@@ -18,7 +18,11 @@ build backend, B7 U11). No version is chosen here and no resolver selects anythi
 
 A cache is a flat directory of wheel files. verify and stage (offline) require:
 - every entry a regular file (no link, directory, partial or other file) with a wheel name;
-- every file of a pinned name and version to have one of that pin's sha256 values;
+- every file of a pinned name and version to have one of that pin's sha256 values, and (runtime
+  scope) bytes uv.lock records under exactly this file name: pinned bytes under another name
+  refuse;
+- a selected wheel's own WHEEL metadata to carry every tag its file name claims, except a
+  RETAGGED package's file that uv.lock records under exactly this name and these bytes;
 - completeness for the image: uv, offline and with no index, cache or configuration
   (scripts/uv-clean.sh), resolves the exported requirements for CPython 3.12 on
   x86_64-manylinux_2_39 (the image: Ubuntu noble, glibc 2.39), and the backend pin, from
@@ -39,6 +43,7 @@ differing one is never overwritten. Exit: 0 ok; 1 refused or incomplete; 2 usage
 
 import hashlib
 import json
+import lzma
 import os
 import re
 import resource
@@ -49,8 +54,9 @@ import sys
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 BACKEND_PIN = REPO / "build-constraints.txt"
@@ -79,6 +85,13 @@ REQUIREMENT = re.compile(
 )
 JSON_CAP = 32 * 1024 * 1024
 FILE_CAP = 256 * 1024 * 1024
+# Upstream packages that publish one generic wheel per platform renamed by file name only:
+# Playwright bundles each platform's driver into its py3-none-any build and renames the file
+# (e.g. py3-none-manylinux1_x86_64), so the WHEEL metadata keeps `Tag: py3-none-any` and can
+# never tell its platforms apart. Their binding is uv.lock's record of the exact file name and
+# bytes instead (select, check_tags). Any other package's tag mismatch still refuses.
+RETAGGED = frozenset({"playwright"})
+GENERIC = frozenset({"py3-none-any"})
 
 
 class Refused(Exception):
@@ -182,10 +195,28 @@ def merged(a, b):
     return {k: a.get(k, set()) | b.get(k, set()) for k in a.keys() | b.keys()}
 
 
-def select(cache, pins, exclusive=False):
-    """The cache files the pins name (pinned name, version and sha256, plausible for the image),
-    after checking every entry; Refused on any link, partial or foreign entry, or any file of a
-    pinned name and version whose bytes are not pinned."""
+def lock_files():
+    """{sha256: {file name}} of every wheel uv.lock records (the published file name of those
+    exact bytes, from its URL)."""
+    out = {}
+    try:
+        for p in tomllib.loads(LOCK.read_text()).get("package", []):
+            for w in p.get("wheels", []):
+                h, url = w.get("hash", ""), w.get("url", "")
+                if h.startswith("sha256:") and url:
+                    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+                    out.setdefault(h.removeprefix("sha256:"), set()).add(name)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError, TypeError) as exc:
+        raise Refused(f"{LOCK.name} is not readable as a lock ({type(exc).__name__})") from None
+    return out
+
+
+def select(cache, pins, exclusive=False, locked=None):
+    """{file name: (path, sha256)} of the cache files the pins name (pinned name, version and
+    sha256, plausible for the image), after checking every entry; Refused on any link, partial
+    or foreign entry, or any file of a pinned name and version whose bytes are not pinned. With
+    `locked` (lock_files(); the runtime scope), bytes uv.lock records must carry exactly a file
+    name it records for them."""
     root = Path(cache)
     if root.is_symlink() or not root.is_dir():
         raise Refused(f"{cache} is not a directory")
@@ -200,19 +231,32 @@ def select(cache, pins, exclusive=False):
             if exclusive:  # a backend-scope cache holds the backend pins and nothing else
                 raise Refused(f"{entry.name}: not a file of the backend pins")
             continue  # another lock's file: kept, never staged
-        if sha256(entry) not in pins[(name, version)]:
+        digest = sha256(entry)
+        if digest not in pins[(name, version)]:
             raise Refused(f"{entry.name}: its sha256 is not pinned for {name}=={version}")
+        bound = False
+        if locked is not None and digest in locked:
+            if entry.name not in locked[digest]:
+                raise Refused(
+                    f"{entry.name}: uv.lock records these bytes as {sorted(locked[digest])[0]}"
+                )
+            bound = True
         if plausible(entry.name):
-            check_tags(entry)
-            wanted[entry.name] = entry
+            check_tags(entry, bound)
+            wanted[entry.name] = (entry, digest)
     return wanted
 
 
-def check_tags(path):
+def check_tags(path, bound=False):
     """Refuse a wheel whose file name claims a tag its own WHEEL metadata does not: uv and pip
     choose by file name, so a pinned wheel of another platform renamed to an x86_64 name would
-    otherwise be staged and installed."""
-    _, _, pys, abis, plats = parse_wheel(path.name)
+    otherwise be staged and installed.
+
+    The one exception is a RETAGGED package's wheel whose metadata says exactly py3-none-any
+    while its name narrows only the platform (py3-none-<platform>), and only when `bound`: uv.lock
+    records exactly this file name for exactly these bytes, so a renamed file of another platform
+    has already been refused by its bytes. The metadata is read and checked in every case."""
+    name, _, pys, abis, plats = parse_wheel(path.name)
     claimed = {f"{p}-{a}-{pl}" for p in pys for a in abis for pl in plats}
     try:
         with zipfile.ZipFile(path) as whl:
@@ -220,11 +264,24 @@ def check_tags(path):
             if len(meta) != 1 or whl.getinfo(meta[0]).file_size > 1 << 20:
                 raise Refused(f"{path.name}: not exactly one WHEEL metadata file")
             text = whl.read(meta[0]).decode("utf-8")
-    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        EOFError,
+        RuntimeError,  # an encrypted member; NotImplementedError (an unknown compression)
+        UnicodeDecodeError,
+        OSError,
+        ValueError,
+    ) as exc:
         raise Refused(f"{path.name}: unreadable wheel ({type(exc).__name__})") from None
     tags = {ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("Tag:")}
-    if not claimed <= tags:
-        raise Refused(f"{path.name}: its file name claims tags its WHEEL metadata does not")
+    if claimed <= tags:
+        return
+    if bound and name in RETAGGED and tags == GENERIC and pys == ["py3"] and abis == ["none"]:
+        return
+    raise Refused(f"{path.name}: its file name claims tags its WHEEL metadata does not")
 
 
 def complete(links, requirements_file, what):
@@ -293,11 +350,13 @@ def verify_dir(links, requirements_text):
 
 def verify(cache, requirements_text):
     runtime, backend = pin_sets(requirements_text)
-    files = select(cache, merged(runtime, backend), exclusive=requirements_text is None)
+    backend_only = requirements_text is None
+    locked = None if backend_only else lock_files()
+    files = select(cache, merged(runtime, backend), exclusive=backend_only, locked=locked)
     with tempfile.TemporaryDirectory() as tmp:
         view = Path(tmp) / "links"
         view.mkdir()
-        for name, path in files.items():
+        for name, (path, _) in files.items():
             (view / name).symlink_to(path.resolve())
         n = verify_dir(view, requirements_text)
     return len(files), n
@@ -307,21 +366,23 @@ def stage(cache, out, requirements_file):
     """requirements_file None: the backend scope only."""
     requirements_text = None if requirements_file is None else Path(requirements_file).read_text()
     runtime, backend = pin_sets(requirements_text)
-    files = select(cache, merged(runtime, backend), exclusive=requirements_text is None)
+    backend_only = requirements_text is None
+    locked = None if backend_only else lock_files()
+    files = select(cache, merged(runtime, backend), exclusive=backend_only, locked=locked)
     dest = Path(out)
     dest.mkdir(mode=0o700)  # refuses an existing directory
     try:
         lines = []
-        for name, src in files.items():
+        for name, (src, approved) in files.items():
             h = hashlib.sha256()
             fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
             with os.fdopen(fd, "rb") as f, open(dest / name, "xb") as g:
                 for block in iter(lambda: f.read(1 << 20), b""):
                     h.update(block)
                     g.write(block)
-            name_, version, *_ = parse_wheel(name)
-            if h.hexdigest() not in merged(runtime, backend)[(name_, version)]:
-                raise Refused(f"the copy of {name} is not pinned")
+            # exactly the bytes select() checked (pin, uv.lock name, tags), not any pinned bytes
+            if h.hexdigest() != approved:
+                raise Refused(f"the copy of {name} is not the file that was checked")
             lines.append(f"{h.hexdigest()}  {name}\n")
         n = verify_dir(dest, requirements_text)
         # Readable in the image whatever the umask (pip runs there as root; COPY keeps modes).

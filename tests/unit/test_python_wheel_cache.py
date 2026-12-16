@@ -98,6 +98,21 @@ def world(tmp_path, monkeypatch):
         _pin("tinybackend", "1.0", w["backend"]) + _pin("helperlib", "3.0", w["helper"])
     )
     monkeypatch.setattr(pwc, "BACKEND_PIN", backend)
+    # uv.lock records the runtime files under their published names (tinybackend is not in it).
+    lock = _lock(
+        {"tmp": tmp_path},
+        [
+            (
+                "alpha",
+                "1.0",
+                [(w["alpha"], _url(w["alpha"])), (w["alpha_any"], _url(w["alpha_any"]))],
+            ),
+            ("beta", "2.0", [(w["beta"], _url(w["beta"]))]),
+            ("winonly", "1.0", [(w["win"], _url(w["win"]))]),
+            ("helperlib", "3.0", [(w["helper"], _url(w["helper"]))]),
+        ],
+    )
+    monkeypatch.setattr(pwc, "LOCK", lock)
     cache = tmp_path / "cache"
     cache.mkdir()
     return {
@@ -239,6 +254,259 @@ def test_a_pinned_wheel_renamed_to_a_compatible_name_is_refused(world):
         _verify(world)
 
 
+def test_pinned_bytes_under_another_name_than_uv_lock_records_are_refused(world):
+    # The aarch64 wheel is pinned and locked under its own name; under an x86_64 name it refuses
+    # by its bytes, before its tags are read.
+    _fill(world, "beta", "backend", "helper")
+    arm_tag = "cp312-cp312-manylinux_2_17_aarch64"
+    arm = _wheel(world["tmp"] / "arm", "alpha", "1.0", arm_tag)
+    renamed = world["cache"] / world["w"]["alpha"].name
+    renamed.write_bytes(arm.read_bytes())
+    world["req"].write_text(world["req"].read_text().replace(_h(world["w"]["alpha"]), _h(arm)))
+    _add_to_lock(arm, "alpha", "1.0")
+    with pytest.raises(pwc.Refused, match=f"uv.lock records these bytes as {re.escape(arm.name)}"):
+        _verify(world)
+
+
+# -- a package published as one generic wheel renamed per platform (Playwright) ---------------
+
+PW_LINUX = "py3-none-manylinux1_x86_64"
+PW_MAC = "py3-none-macosx_11_0_arm64"
+
+
+def _add_to_lock(w, name, version):
+    with open(pwc.LOCK, "a") as f:
+        f.write(
+            f'\n[[package]]\nname = "{name}"\nversion = "{version}"\nwheels = [\n'
+            f'  {{ url = "{_url(w)}", hash = "sha256:{_h(w)}", size = {w.stat().st_size} }},\n]\n'
+        )
+
+
+@pytest.fixture
+def retagged(world):
+    """Playwright-like: each platform's file is a py3-none-any build (its WHEEL says so) renamed
+    to a platform name, with different bytes per platform; all pinned and locked."""
+    src = world["tmp"] / "pw"
+    linux = _wheel(src, "playwright", "1.0", PW_LINUX, "linux driver", meta_tag="py3-none-any")
+    mac = _wheel(src, "playwright", "1.0", PW_MAC, "mac driver", meta_tag="py3-none-any")
+    with open(world["req"], "a") as f:
+        f.write(_pin("playwright", "1.0", linux, mac))
+    lock = pwc.LOCK.read_text()
+    pwc.LOCK.write_text(
+        lock
+        + '\n[[package]]\nname = "playwright"\nversion = "1.0"\nwheels = [\n'
+        + "".join(
+            f'  {{ url = "{_url(w)}", hash = "sha256:{_h(w)}", size = {w.stat().st_size} }},\n'
+            for w in (linux, mac)
+        )
+        + "]\n"
+    )
+    _fill(world)
+    return {"linux": linux, "mac": mac}
+
+
+def _hold(world, src, name=None):
+    (world["cache"] / (name or src.name)).write_bytes(src.read_bytes())
+
+
+def test_the_genuine_lock_bound_retagged_wheel_is_accepted_and_staged(world, retagged):
+    _hold(world, retagged["linux"])
+    assert _verify(world) == (6, 3)
+    _stage(world)
+    staged = world["tmp"] / "staged" / retagged["linux"].name
+    assert staged.read_bytes() == retagged["linux"].read_bytes()
+
+
+def test_another_platforms_pinned_bytes_swapped_in_during_stage_are_refused(
+    world, retagged, monkeypatch
+):
+    # After select() checked the Linux file, the (also pinned) macOS bytes replace it.
+    _hold(world, retagged["linux"])
+    real = pwc.select
+
+    def swapping(*a, **k):
+        out = real(*a, **k)
+        target = world["cache"] / retagged["linux"].name
+        target.unlink()
+        target.write_bytes(retagged["mac"].read_bytes())
+        return out
+
+    monkeypatch.setattr(pwc, "select", swapping)
+    with pytest.raises(pwc.Refused, match="is not the file that was checked"):
+        _stage(world)
+    assert not (world["tmp"] / "staged").exists()
+
+
+def test_the_genuine_bytes_under_a_variant_of_the_locked_name_are_refused(world, retagged):
+    _hold(world, retagged["linux"], "Playwright-1.0-py3-none-manylinux1_x86_64.whl")
+    with pytest.raises(pwc.Refused, match=r"uv\.lock records these bytes as"):
+        _verify(world)
+
+
+def test_a_percent_encoded_lock_url_names_the_decoded_file(world):
+    # uv.lock writes URLs: a file name is compared after percent-decoding.
+    _fill(world)
+    any_name = world["w"]["alpha_any"].name
+    lock = pwc.LOCK.read_text()
+    pwc.LOCK.write_text(lock.replace(f"/{any_name}", "/" + any_name.replace("-", "%2D")))
+    assert _verify(world) == (5, 2)
+
+
+@pytest.mark.parametrize("damage", ["missing", "not-toml", "wheel-not-a-table"])
+def test_an_unreadable_lock_is_refused_in_the_runtime_scope(world, damage):
+    _fill(world)
+    if damage == "missing":
+        pwc.LOCK.unlink()
+    elif damage == "not-toml":
+        pwc.LOCK.write_text("[[package]\n")
+    else:
+        pwc.LOCK.write_text('[[package]]\nname = "alpha"\nversion = "1.0"\nwheels = ["x"]\n')
+    with pytest.raises(pwc.Refused, match="not readable as a lock"):
+        _verify(world)
+    with pytest.raises(pwc.Refused, match="not readable as a lock"):
+        _stage(world)
+
+
+def test_the_retagged_wheel_with_bytes_that_are_not_pinned_is_refused(world, retagged):
+    p = world["cache"] / retagged["linux"].name
+    p.write_bytes(retagged["linux"].read_bytes() + b"x")
+    with pytest.raises(pwc.Refused, match=r"sha256 is not pinned for playwright==1\.0"):
+        _verify(world)
+
+
+def test_another_platforms_retagged_wheel_renamed_to_the_image_platform_is_refused(world, retagged):
+    # Same metadata (py3-none-any), pinned bytes: only uv.lock's name for those bytes tells.
+    _hold(world, retagged["mac"], retagged["linux"].name)
+    with pytest.raises(
+        pwc.Refused, match=f"records these bytes as {re.escape(retagged['mac'].name)}"
+    ):
+        _verify(world)
+    with pytest.raises(pwc.Refused):
+        _stage(world)
+    assert not (world["tmp"] / "staged").exists()
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "not-locked",
+        "other-package",
+        "metadata-not-generic",
+        "metadata-generic-plus-another",
+        "name-narrows-interpreter",
+        "name-narrows-abi",
+    ],
+)
+def test_a_tag_mismatch_outside_the_exception_is_refused(world, variant):
+    _fill(world)
+    pkg = "gamma" if variant == "other-package" else "playwright"
+    tag = {
+        "name-narrows-interpreter": "cp312-none-manylinux1_x86_64",
+        "name-narrows-abi": "py3-abi3-manylinux1_x86_64",
+    }.get(variant, PW_LINUX)
+    meta = {
+        "metadata-not-generic": "py3-none-manylinux1_i686",
+        "metadata-generic-plus-another": "py3-none-any.manylinux1_i686",
+    }.get(variant, "py3-none-any")
+    w = _wheel(world["tmp"] / "x", pkg, "1.0", tag, meta_tag=meta)
+    with open(world["req"], "a") as f:
+        f.write(_pin(pkg, "1.0", w))
+    if variant != "not-locked":
+        _add_to_lock(w, pkg, "1.0")
+    _hold(world, w)
+    with pytest.raises(pwc.Refused, match="claims tags its WHEEL metadata does not"):
+        _verify(world)
+
+
+def _rezip(path, members, compression=zipfile.ZIP_STORED):
+    path.unlink()
+    with zipfile.ZipFile(path, "w", compression) as z:
+        for n, d in members.items():
+            z.writestr(n, d)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "no-WHEEL",
+        "two-WHEEL",
+        "not-utf8",
+        "truncated",
+        "bad-deflate",
+        "bad-lzma",
+        "encrypted",
+        "not-a-zip",
+    ],
+)
+def test_a_malformed_retagged_wheel_is_refused_even_when_lock_bound(world, damage):
+    _fill(world)
+    w = _wheel(world["tmp"] / "m", "playwright", "1.0", PW_LINUX, meta_tag="py3-none-any")
+    with zipfile.ZipFile(w) as z:
+        members = {n: z.read(n) for n in z.namelist()}
+    info = "playwright-1.0.dist-info"
+    if damage == "no-WHEEL":
+        del members[f"{info}/WHEEL"]
+        _rezip(w, members)
+    elif damage == "two-WHEEL":
+        members["other-1.0.dist-info/WHEEL"] = members[f"{info}/WHEEL"]
+        _rezip(w, members)
+    elif damage == "not-utf8":
+        members[f"{info}/WHEEL"] = b"Tag: py3-none-any\n\xff\xfe"
+        _rezip(w, members)
+    elif damage == "truncated":
+        w.write_bytes(w.read_bytes()[:-40])
+    elif damage in ("bad-deflate", "bad-lzma"):
+        method = zipfile.ZIP_DEFLATED if damage == "bad-deflate" else zipfile.ZIP_LZMA
+        _rezip(w, members, method)
+        data = bytearray(w.read_bytes())
+        with zipfile.ZipFile(w) as z:
+            i = z.getinfo(f"{info}/WHEEL")
+        start = i.header_offset + 30 + len(i.filename.encode()) + len(i.extra)
+        data[start : start + i.compress_size] = b"\xff" * i.compress_size
+        w.write_bytes(bytes(data))
+    elif damage == "encrypted":
+        _rezip(w, members)
+        data = bytearray(w.read_bytes())
+        with zipfile.ZipFile(w) as z:
+            i = z.getinfo(f"{info}/WHEEL")
+        name = i.filename.encode()
+        cd = data.find(b"PK\x01\x02")  # the central directory entry of the WHEEL member
+        while data[cd + 46 : cd + 46 + len(name)] != name:
+            cd = data.find(b"PK\x01\x02", cd + 4)
+        data[cd + 8] |= 0x01  # general purpose flag: encrypted
+        w.write_bytes(bytes(data))
+    else:
+        w.write_bytes(b"PK\x03\x04 not a zip")
+    with open(world["req"], "a") as f:
+        f.write(_pin("playwright", "1.0", w))
+    _add_to_lock(w, "playwright", "1.0")
+    _hold(world, w)
+    with pytest.raises(pwc.Refused, match=r"unreadable wheel|not exactly one WHEEL"):
+        _verify(world)
+
+
+def test_a_cache_without_the_retagged_wheel_is_refused_naming_it(world, retagged):
+    _hold(world, retagged["mac"])  # pinned, locked, but never usable on the image
+    with pytest.raises(pwc.Refused, match=r"not complete for the image.*playwright"):
+        _verify(world)
+
+
+def test_the_backend_scope_reads_no_lock_and_makes_no_exception(world):
+    # verify-backend is unchanged: uv.lock is never read, and a backend pin gets no exception.
+    w = _wheel(world["tmp"] / "b", "playwright", "1.0", PW_LINUX, meta_tag="py3-none-any")
+    world_backend = pwc.BACKEND_PIN
+    world_backend.write_text(world_backend.read_text() + _pin("playwright", "1.0", w))
+    _add_to_lock(w, "playwright", "1.0")
+    _fill(world, "backend", "helper")
+    _hold(world, w)
+    with pytest.raises(pwc.Refused, match="claims tags its WHEEL metadata does not"):
+        pwc.verify(world["cache"], None)
+    (world["cache"] / w.name).unlink()
+    world_backend.write_text(world_backend.read_text().rsplit("playwright==", 1)[0])
+    pwc.LOCK.unlink()  # never read in the backend scope
+    assert pwc.verify(world["cache"], None) == (2, 0)
+
+
 def test_uv_output_that_is_not_understood_is_refused(world, monkeypatch):
     _fill(world)
     monkeypatch.setattr(pwc, "complete", lambda links, req, what: [])
@@ -289,7 +557,7 @@ def test_stage_refuses_a_copy_that_differs(world, monkeypatch):
         return io.BytesIO(data)
 
     monkeypatch.setattr(pwc.os, "fdopen", tampering)
-    with pytest.raises(pwc.Refused, match="is not pinned"):
+    with pytest.raises(pwc.Refused, match="is not the file that was checked"):
         _stage(world)
     assert not (world["tmp"] / "staged").exists()
 

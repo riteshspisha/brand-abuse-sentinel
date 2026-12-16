@@ -267,9 +267,14 @@ resolver of our own: `uv pip install --dry-run --offline --no-index --no-cache
 x86_64-manylinux_2_39`, through `scripts/uv-clean.sh` with `--no-config`, against exactly
 the selected files. uv evaluates the markers for the image (a Windows-only requirement is
 not required), and refuses a set in which any required package has no compatible wheel:
-a hash-valid wheel for another platform, interpreter or ABI does not count, and a staged
-wheel's own `WHEEL` metadata must carry every tag its file name claims (uv and pip trust the
-name). The runtime
+a hash-valid wheel for another platform, interpreter or ABI does not count. uv and pip trust
+the file name, so the name is checked twice. Bytes that `uv.lock` records must carry exactly
+the file name it records for them. A staged wheel's own `WHEEL` metadata must carry every tag
+its file name claims, with one exception: Playwright publishes one `py3-none-any` build per
+platform, renamed by file name only (its metadata still says `py3-none-any`). Such a file is
+accepted only when `uv.lock` records exactly this name for exactly these bytes and the name
+narrows only the platform. Any other mismatch refuses, and the backend scope makes no
+exception. The runtime
 requirements must resolve within the pins; the backend set must resolve to exactly the
 pins. No index, find-links, cache or uv/pip configuration from the environment takes part.
 `stage` copies exactly the selected files into `docker/dist/wheels`, checks the copy

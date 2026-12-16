@@ -56,6 +56,25 @@ built this way, and no real daemon has run it (U6).
   (`TarInfo._proc_member`, present in CPython 3.12 and 3.14); without it the verifier refuses.
 - A refused fetch now records the outcome of the file it stopped on.
 
+## Fixed after the input acquisition (2026-12-16)
+
+- `verify` refused the genuine pinned Playwright wheel for the image
+  (`playwright-1.63.0-py3-none-manylinux1_x86_64.whl`, whose sha256 is the one `uv.lock`
+  records): Playwright renames its `py3-none-any` build per platform, so the file name claims
+  a tag its `WHEEL` metadata does not. The tag check could not have caught a renamed file of
+  another Playwright platform anyway, since all of them say `py3-none-any`. In the runtime
+  scope, pinned bytes that `uv.lock` records must now carry exactly the file name it records
+  for them, which refuses any such rename by its bytes. The tag check stays for every wheel;
+  a mismatch is accepted only for a package in `RETAGGED` (Playwright), with metadata of
+  exactly `py3-none-any`, a name that narrows only the platform, and that `uv.lock` binding.
+  The backend scope is unchanged: it reads no `uv.lock` and makes no exception. A damaged
+  archive (a corrupt deflate or LZMA stream, an encrypted member) and an unreadable `uv.lock`
+  now refuse instead of ending in a traceback.
+- Found by the review of that fix: `stage` accepted a copy whose bytes were any pinned hash
+  of the name and version, and every Playwright platform file is pinned. A file replaced
+  between the check and the copy could have staged another platform's bytes under the image's
+  name. Each copy must now be exactly the bytes `select` checked.
+
 ## Accepted development residuals (owner, 2026-12-16)
 
 The builds keep the exclusive-checkout assumption and the accident-oriented archive threat
@@ -79,7 +98,7 @@ Not claimed: zero daemon egress. Log and event silence is observation, not preve
 |---|---|---|
 | The daemon keeps its network | A registry pull despite a present base is detected by the consumed-ID check, the daemon's `pull` events and the log, not prevented | Prevention needs a daemon network change or a kit-level registry block (owner decision; see the plan, KTD10) |
 | `docker events --since` replays a bounded in-memory buffer (about 256 events in moby) | On a busy daemon, a pull event during the build could be evicted, and the event check alone would pass | The consumed-ID and log checks remain; a background subscription or a dedicated scratch daemon (the acceptance kit) closes it |
-| Pull events on the containerd store from a legacy-builder pull are assumed, not shown | The event check could be blind | U6 must show it on the bound engine |
+| Pull events on the containerd store from a legacy-builder pull were shown once, outside a build: one completed pull on a scratch daemon of the same engine version (2026-12-16). Failed pulls of the base emitted no pull event | A failed or partial pull, and other daemon registry traffic, are not detectable through the event check | U6 must show the event check in the build itself on the bound engine |
 | `uv --python-version 3.12` means 3.12.0, while the image runs 3.12.x | A patch-level `Requires-Python` difference fails closed | Not present today |
 | The image venv uses `--system-site-packages` (pre-existing) | pip can treat a requirement the base already satisfies as installed, without checking its hash | Unchanged by this work |
 | The staged wheels stay in an image layer, as the snapshot copy does | The image grows by the staged set (about 130-250 MB) | The legacy builder has no build-time mount; U6 records the size |
@@ -96,3 +115,8 @@ Not claimed: zero daemon egress. Log and event silence is observation, not preve
   Maintainability, project standards and a cross-model pass did not review that change.
   The reviewers ran small focused test files at overlapping times, against the rule of one
   test run at a time; this was not repeated. No P0 or P1; fixes listed above.
+- 2026-12-16: review of the Playwright tag-check fix (correctness, security, adversarial,
+  testing, project standards). No P0 or P1; the copy check, the archive and lock refusals and
+  the missing tests were fixed. Maintainability, learnings and a cross-model pass did not
+  review it. The tests use synthetic Playwright-like wheels; the genuine wheel was verified
+  separately, offline, against the acquired cache.
