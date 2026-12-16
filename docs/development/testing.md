@@ -147,6 +147,8 @@ The image wheel (`scripts/build-sandbox-image.sh`) and the installed wheel
 (`scripts/service-account/install.sh`) are built separately. Both pass
 [`build-constraints.txt`](../../build-constraints.txt) with
 `uv build --no-config --wheel --build-constraints build-constraints.txt --require-hashes`.
+The image path builds offline and adds exactly `--no-index --find-links docker/dist/wheels`
+(the staged, hash-pinned wheels; B7 U13, [Build inputs](../runbooks/sandbox.md#build-inputs)).
 `install.sh` also passes `--python` with the CPython 3.12.14 it installed under
 `$PREFIX/python`: the wrapper below passes no `UV_PYTHON_*` setting, so uv's own discovery
 cannot see that interpreter and, on a host without another supported Python, finds none.

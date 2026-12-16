@@ -115,15 +115,38 @@ def _without_python(words: list[str]) -> list[str]:
     return words[:i] + words[i + 2 :]
 
 
+# The image path builds offline from the staged, hash-pinned backend wheels (B7 U13, owner
+# decision 4, 2026-12-14): exactly this source selection may differ from install.sh, whose build is
+# unchanged. Pins, constraints and hash enforcement stay identical.
+OFFLINE_SOURCES = ["--no-index", "--find-links", "docker/dist/wheels"]
+
+
+def _without_offline_sources(words: list[str]) -> list[str]:
+    """The image command without its offline source selection, which must be present once."""
+    i = words.index("--no-index")
+    assert words[i : i + 3] == OFFLINE_SOURCES and words.count("--no-index") == 1
+    assert words.count("--find-links") == 1
+    return words[:i] + words[i + 3 :]
+
+
 def test_both_wheel_paths_build_with_the_same_pinned_command():
     image, install = _uv_build(IMAGE_SCRIPT), _uv_build(INSTALL_SCRIPT)
-    # install.sh also names its interpreter (below); nothing else may differ.
-    assert image == _without_python(install)
+    # install.sh also names its interpreter (below), and the image path selects its offline
+    # source; nothing else may differ.
+    assert _without_offline_sources(image) == _without_python(install)
     assert install.count("--python") <= 1
+    assert "--no-index" not in install and "--find-links" not in install
     assert image[:4] == ["uv-clean.sh", "build", "--no-config", "--wheel"]
-    i = image.index("--build-constraints")
-    assert image[i + 1] == "build-constraints.txt"
-    assert "--require-hashes" in image
+    for words in (image, install):
+        i = words.index("--build-constraints")
+        assert words[i + 1] == "build-constraints.txt"
+        assert "--require-hashes" in words
+
+
+def test_the_image_wheel_build_is_offline_with_an_empty_private_cache():
+    (line,) = [ln for ln in _logical_lines(IMAGE_SCRIPT.read_text()) if "uv-clean.sh build" in ln]
+    prefix = 'UV_OFFLINE=1 UV_CACHE_DIR="$BUILD_TMP/uv-cache" sh scripts/uv-clean.sh build '
+    assert line.startswith(prefix)
 
 
 def test_the_installer_builds_its_wheel_with_the_interpreter_it_installed(tmp_path):

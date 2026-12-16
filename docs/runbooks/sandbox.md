@@ -194,7 +194,9 @@ Rollback: `sudo loginctl disable-linger brandsentinel && sudo userdel -r brandse
 ```sh
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock     # the rootless endpoint, for manual commands
 python3 -I scripts/ubuntu-snapshot-cache.py fetch "$CACHE"  # once: the verified Ubuntu snapshot copy
-UBUNTU_SNAPSHOT_CACHE="$CACHE" scripts/build-sandbox-image.sh   # refuses a rootful endpoint
+python3 -I scripts/python-wheel-cache.py fetch "$WHEELS"    # once: the verified Python wheels
+UBUNTU_SNAPSHOT_CACHE="$CACHE" PYTHON_WHEEL_CACHE="$WHEELS" \
+    scripts/build-sandbox-image.sh                         # offline; refuses a rootful endpoint
 CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config, absolute data_dir
 uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
     --stack sandbox --config "$CFG" up                     # the egress proxy, by image ID
@@ -229,6 +231,106 @@ uv run pytest -m lab                       # needs the image; brings the lab up
 The Docker suites skip (and say why) when the rootless runtime or the sandbox
 image is missing; a skipped run is not a verification.
 
+## Build inputs
+
+Since B7 U13 (offline build inputs), `scripts/build-sandbox-image.sh` builds only from
+inputs that are verified before Docker runs; nothing is acquired during the build.
+Acquisition is a separate, earlier step, run once per input set and repeatable until
+complete. This is development-tested offline only: no image has been built this way yet.
+
+| Input | Supplied as | Acquired by | Checked before the build |
+|---|---|---|---|
+| Ubuntu packages | `UBUNTU_SNAPSHOT_CACHE` (required) | `scripts/ubuntu-snapshot-cache.py fetch` | [below](#ubuntu-package-snapshot) |
+| Python wheels, runtime and build backend | `PYTHON_WHEEL_CACHE` (required) | `scripts/python-wheel-cache.py fetch` | pinned hashes; completeness for the image, by uv offline |
+| Base image | already loaded with its pinned ID, or `BASE_IMAGE_ARCHIVE` | `docker pull <name:tag@digest>`, then `docker save <name:tag>` | `scripts/image-archive.py` before loading; the ID after |
+
+**Python wheels.** The pins are the requirements exported from `uv.lock` (as the build
+exports them) and `build-constraints.txt`. `python-wheel-cache.py fetch <dir>` takes each
+wheel URL from `uv.lock` when the lock lists the pinned hash; for the backend packages
+that `uv.lock` does not list, it asks PyPI's JSON simple API for that exact name and
+version and keeps only files whose sha256 is pinned (no resolution, no other version). It
+skips wheels that can never install on the image (another platform, interpreter or ABI),
+downloads over HTTPS only from `files.pythonhosted.org` with no redirect (with a file-size
+limit the kernel enforces), keeps a file only
+when its bytes have a pinned sha256, never fetches a held file again and never overwrites
+a differing one. A backend package whose index entry cannot be read, or holds no pinned file,
+is reported missing. `fetch-backend`, `verify-backend` and `stage-backend` do the same for
+`build-constraints.txt` alone (no runtime pin is read or requested, and a backend cache holds
+nothing else); `fetch` and `fetch-backend` print one record per requested file. Run one fetch at a time; after an interrupted fetch, remove its
+`.*.part` files before `verify`. The cache is flat: pinned wheels of other lock versions may stay; links,
+partial files, other files, and bytes whose hash is not pinned for their name and version
+are refused.
+
+`verify <dir>` and the build's `stage` decide completeness with uv itself, not with a
+resolver of our own: `uv pip install --dry-run --offline --no-index --no-cache
+--only-binary :all: --require-hashes --python-version 3.12 --python-platform
+x86_64-manylinux_2_39`, through `scripts/uv-clean.sh` with `--no-config`, against exactly
+the selected files. uv evaluates the markers for the image (a Windows-only requirement is
+not required), and refuses a set in which any required package has no compatible wheel:
+a hash-valid wheel for another platform, interpreter or ABI does not count, and a staged
+wheel's own `WHEEL` metadata must carry every tag its file name claims (uv and pip trust the
+name). The runtime
+requirements must resolve within the pins; the backend set must resolve to exactly the
+pins. No index, find-links, cache or uv/pip configuration from the environment takes part.
+`stage` copies exactly the selected files into `docker/dist/wheels`, checks the copy
+again, and prints the sha256 of the staged list, which the build records.
+
+The project wheel is then built with `uv build --no-index --find-links docker/dist/wheels`
+under `UV_OFFLINE=1` and an empty private cache: the same backend pins, constraints and
+hash enforcement as `install.sh` (whose build is unchanged), with only that source
+selection differing. In the image, pip runs with `--isolated`, `PIP_CONFIG_FILE=/dev/null`,
+`--no-index --find-links /tmp/dist/wheels --only-binary=:all: --require-hashes`.
+
+**Base image.** The Dockerfile has exactly one `FROM` (in any spelling), pinned by digest,
+and no `COPY`/`ADD --from` or `ONBUILD`. Before building,
+the script requires the containerd image store (where an image's ID is its index digest)
+and that `docker image inspect <name:tag@digest>` returns the pinned digest. If the image
+is not loaded and `BASE_IMAGE_ARCHIVE` is set, `image-archive.py load` opens the archive
+once (no link; no write permission), verifies that open file, and streams the same file
+to `docker load`; the reference is then checked again. Leave `BASE_IMAGE_ARCHIVE` unset
+only when the pinned base is already loaded. The archive must be `docker save
+<name:tag>` of the image pulled by digest (a save by digest records no name). The verifier
+accepts only the layout the engine writes: `oci-layout`, `index.json`, `manifest.json` and
+`blobs/sha256/<hex>` files, each once, within count and size caps (extended tar headers
+included), followed only by the end-of-archive marker and at most one record of zero
+padding (no appended or concatenated data); every blob hashing to
+its name and every descriptor's size matching; `index.json` naming exactly the pinned
+digest under the reference's full name; exactly one linux/amd64 image manifest in the
+pinned index (no variant, not an attestation), with accepted media types, its config
+saying linux/amd64 with one diff ID per layer, and all its blobs present; any saved
+attestation complete; no blob the pinned index does not reach; and `manifest.json`
+naming that config, those layers and that name only. It shares nothing with the service
+account's stream filter, which governs production image loads.
+
+The chain from the pin to what is built: the Dockerfile pin → the archive's index digest
+and content (verified) → the loaded image's ID (equal to the pin) → the builder's first
+step, whose log line ` ---> <id>` must be the pin's first 12 hex digits.
+
+**Network.** What prevents access, and what only observes it:
+
+| Path | Prevention | Observation |
+|---|---|---|
+| uv, wheel completeness and project wheel | `--offline`/`UV_OFFLINE=1`, `--no-index`, explicit `--find-links`, `--no-config`, no or an empty private cache: uv has no source to contact | a missing wheel fails the build |
+| `RUN` steps | `docker build --network none`: no network interface but loopback | none needed |
+| The daemon's registry access | the base is present with its pinned ID before the build, so the legacy builder has nothing to pull; nothing is ever pulled by the script | the daemon's `pull` events during the build must be none (refused if they cannot be read); the log must show no pull or download lines |
+
+The build is tagged with a temporary name; `$TAG` moves to it only after every check above
+passed, so a refused build never replaces the tagged image. The daemon replays only its
+recent events (a bounded buffer), so on a busy daemon the event check alone is not
+conclusive ([residual findings](../residual-review-findings/feat-b7-offline-build-inputs.md)).
+The daemon's own network is not removed: a daemon that pulled despite a present image
+would be detected through its events, not prevented. Kernel-level isolation of uv (a
+network namespace) or of a scratch daemon is not part of this script.
+
+**Integrity at rest.** Inputs are published read-only and checked again whenever they are
+used. `load` refuses an archive whose identity (device, inode, size, change and
+modification times) differs after verification or after the load. That refuses a
+substituted path, and detects an in-place write, which always changes the change time. A
+write during the load is detected only afterwards: the build stops, but the engine may
+already hold what it read, and is then trusted to have checked each blob's digest on import
+(not shown by this repository). The threat model is accidents and path confusion, not the
+account that owns the inputs, which can always rewrite its own files.
+
 ## Ubuntu package snapshot
 
 The image's Ubuntu packages (`tesseract-ocr`, `tesseract-ocr-eng`, `python3-venv` and
@@ -258,8 +360,7 @@ outside Git and passes it to the build:
    Key (2018), fingerprint `F6EC B376 2474 EDA9 D21B 7022 8719 20D1 991B C93C`) to each
    index and package. Without `--keyring`, everything but the signature is checked.
 3. `UBUNTU_SNAPSHOT_CACHE=<cache dir> scripts/build-sandbox-image.sh` stages the copy into
-   the build context (`docker/dist/apt-snapshot`, removed by a successful build and by the
-   next run after a failed one), refusing before
+   the build context (`docker/dist/apt-snapshot`, removed when the script exits), refusing before
    Docker runs if the cache is not exactly the lock or the chain does not hold.
 
 Inside the build, the APT step:

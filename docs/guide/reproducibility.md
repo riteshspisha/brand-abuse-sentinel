@@ -64,16 +64,18 @@ Requirements, checked by `brandsentinel sandbox check`:
 - subordinate UID/GID ranges for your user;
 - about 3–4 GiB for the sandbox image (`scripts/check-disk-budget.sh`).
 
-The image build also needs the verified Ubuntu snapshot cache (about 39 MB, filled once with
-`scripts/ubuntu-snapshot-cache.py fetch`; see
-[Ubuntu package snapshot](../runbooks/sandbox.md#ubuntu-package-snapshot)).
+The image build is offline: it needs the verified Ubuntu snapshot cache (about 39 MB, filled
+once with `scripts/ubuntu-snapshot-cache.py fetch`), the verified Python wheel cache (filled
+once with `scripts/python-wheel-cache.py fetch`), and the pinned base image already loaded or
+a verified `docker save` of it in `BASE_IMAGE_ARCHIVE`; see
+[Build inputs](../runbooks/sandbox.md#build-inputs).
 
 On a developer machine you are the owner of the code, so `brandsentinel run` refuses to
 start unless a local config sets `runtime.allow_developer_account: true`. Even then its
 sandbox stages run only lab content. That override is for development only.
 
 ```sh
-UBUNTU_SNAPSHOT_CACHE=<cache dir> scripts/build-sandbox-image.sh   # brandsentinel-sandbox:local; refuses a rootful endpoint
+UBUNTU_SNAPSHOT_CACHE=<cache dir> PYTHON_WHEEL_CACHE=<wheel dir> scripts/build-sandbox-image.sh   # brandsentinel-sandbox:local; refuses a rootful endpoint
 CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config for the Compose wrapper
 uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack sandbox --config "$CFG" up   # bs_sandbox + egress proxy, by image ID
 uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack lab --config "$CFG" up       # lab sites + lab proxies (internal networks)

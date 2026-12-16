@@ -131,7 +131,12 @@ not run. The image build now reads its Ubuntu packages from a verified local cop
 pinned snapshot files (`scripts/ubuntu-snapshot-cache.py`,
 [Ubuntu package snapshot](../runbooks/sandbox.md#ubuntu-package-snapshot)): tested offline
 with unit tests and against real APT on a scratch Ubuntu root with no network; no Docker
-build has used it yet.
+build has used it yet. On a feature branch, development-tested offline only: the build
+also takes its Python wheels and base image only from verified local inputs
+([Build inputs](../runbooks/sandbox.md#build-inputs)). No image has been built from them.
+On the developer's machine, offline, the image path's wheel command with genuine backend
+wheels gave the same wheel as `install.sh`'s command; the full image build and its
+runtime wheels are not yet shown.
 
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are

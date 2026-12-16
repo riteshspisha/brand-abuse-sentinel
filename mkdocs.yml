@@ -149,3 +149,4 @@ nav:
           - B7 U13c Compose wrapper: residual-review-findings/feat-b7-compose-gate.md
           - B7 U13 Compose lock, start and recovery: residual-review-findings/fix-b7-u13-compose-lock-and-start.md
           - B7 U13 Ubuntu snapshot copy: residual-review-findings/fix-b7-ubuntu-snapshot-copy.md
+          - B7 U13 offline build inputs: residual-review-findings/feat-b7-offline-build-inputs.md

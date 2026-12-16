@@ -124,7 +124,9 @@ repeating steps 4-9.
 1. Build the image from the commit and record its identity (developer):
 
    ```sh
-   $ UBUNTU_SNAPSHOT_CACHE=<verified cache dir> scripts/build-sandbox-image.sh
+   $ UBUNTU_SNAPSHOT_CACHE=<verified cache dir> PYTHON_WHEEL_CACHE=<verified wheel dir> \
+       BASE_IMAGE_ARCHIVE=<verified base archive, unless the pinned base is loaded> \
+       scripts/build-sandbox-image.sh
    $ uv run python scripts/service-account/image_manifest.py --profile release \
        --docker-host unix://$XDG_RUNTIME_DIR/docker.sock --source . \
        --wheel <release wheel> --expect-wheel-sha256 <image wheel sha256 printed by the build>

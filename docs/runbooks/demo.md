@@ -2,8 +2,8 @@
 
 These are records of each milestone. Commands that open a store now need `-c`,
 `$BRANDSENTINEL_CONFIG` or `$BRANDSENTINEL_DATA_DIR`. The image build now also needs
-`UBUNTU_SNAPSHOT_CACHE`, the verified Ubuntu snapshot cache
-([Ubuntu package snapshot](sandbox.md#ubuntu-package-snapshot)).
+`UBUNTU_SNAPSHOT_CACHE` and `PYTHON_WHEEL_CACHE`, and the pinned base image loaded or
+`BASE_IMAGE_ARCHIVE` ([Build inputs](sandbox.md#build-inputs)).
 
 ## M1 - Registry and matching (2026-10-09)
 

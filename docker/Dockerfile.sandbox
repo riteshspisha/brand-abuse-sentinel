@@ -1,13 +1,14 @@
 # syntax=docker/dockerfile:1
 # The one sandbox image (KTD12). Roles by command: the egress proxy (M4), the
 # media worker (M6) and the browser worker (M7). Build it with
-# scripts/build-sandbox-image.sh, which supplies dist/ (the project wheel, a
-# hash-pinned requirements file exported from uv.lock, and the verified Ubuntu snapshot copy).
+# scripts/build-sandbox-image.sh, which supplies dist/ (the project wheel, a hash-pinned
+# requirements file exported from uv.lock, the verified Python wheels and the verified Ubuntu
+# snapshot copy) and loads the pinned base image before building; nothing is fetched here.
 FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0
 
 # Build inputs, staged by scripts/build-sandbox-image.sh: the project wheel, the hash-pinned
-# requirements exported from uv.lock, and apt-snapshot/, the verified local copy of the Ubuntu
-# snapshot files below. Copied before the snapshot ARG, so the APT step directly follows it.
+# requirements exported from uv.lock, wheels/ (the verified copy of exactly the pinned wheels) and
+# apt-snapshot/, the verified local copy of the Ubuntu snapshot files below. Copied before the snapshot ARG, so the APT step directly follows it.
 COPY dist/ /tmp/dist/
 
 # Ubuntu packages only from one dated, signed snapshot of the archive (B7 K19 finding 3,
@@ -73,10 +74,15 @@ RUN set -eu; S="$UBUNTU_SNAPSHOT"; L=/var/lib/apt/lists; M=/tmp/dist/apt-snapsho
 # Every dependency, Playwright included, is installed from hash-pinned
 # requirements. The base image provides the Chromium build Playwright 1.63.0
 # drives (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright), but not the Python package.
+# Only from the staged wheels (B7 U13): no index, binaries only, every hash required; pip reads no
+# configuration file (PIP_CONFIG_FILE=/dev/null) and no PIP_* variable (--isolated), so nothing in
+# the base image can add a source. The build runs this step with no network.
 RUN python3 -m venv --system-site-packages /opt/brandsentinel \
-    && /opt/brandsentinel/bin/pip install --no-cache-dir --require-hashes \
+    && PIP_CONFIG_FILE=/dev/null /opt/brandsentinel/bin/pip --isolated install --no-cache-dir \
+        --no-index --find-links /tmp/dist/wheels --only-binary=:all: --require-hashes \
         -r /tmp/dist/requirements.txt \
-    && /opt/brandsentinel/bin/pip install --no-cache-dir --no-deps /tmp/dist/brandsentinel-*.whl \
+    && PIP_CONFIG_FILE=/dev/null /opt/brandsentinel/bin/pip --isolated install --no-cache-dir \
+        --no-index --no-deps /tmp/dist/brandsentinel-*.whl \
     && rm -rf /tmp/dist
 
 ENV PATH=/opt/brandsentinel/bin:$PATH \
