@@ -5,10 +5,10 @@ whether it still changes. This module supplies those guarantees and refuses, wit
 named error, on any failure. It never opens the live store, never loads a `Config`
 and never falls back to another snapshot.
 
-Layout written by an exporter (the exporter itself is not part of PV5-0):
+Layout written by the exporter (`dashboard/export.py`):
 
     <root>/CURRENT                  one line: the snapshot id (replaced atomically)
-    <root>/<id>/manifest.json       0440, `bs-snapshot/1`
+    <root>/<id>/manifest.json       0440, `bs-dashboard-snapshot/1`
     <root>/<id>/store.sqlite        0440, single-file, rollback-journal header
 
 Every path step is opened with `O_NOFOLLOW` from `/` and every later access goes through
@@ -32,12 +32,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from brandsentinel.dashboard import schema_v5
+from brandsentinel.dashboard import schema_dashboard_v1 as schema
 from brandsentinel.evidence.bundle import EvidenceBundle
 from brandsentinel.policy.scorer import PolicyResult
 from brandsentinel.store.identity import MARKER_NAME
 
-FORMAT = "bs-snapshot/1"
+FORMAT = "bs-dashboard-snapshot/1"
 DB_FILE = "store.sqlite"
 MANIFEST_FILE = "manifest.json"
 CURRENT_FILE = "CURRENT"
@@ -55,7 +55,8 @@ PRODUCTION_PREFIX_UNDER_OPT = "brandsentinel"  # /opt/brandsentinel*
 # Largest value and statement the readers may handle (bundles are bounded by the engine).
 MAX_VALUE_BYTES = 64 * 1024 * 1024
 # The snapshot is held in memory (deserialized). Larger snapshots are refused, by name.
-MAX_DB_BYTES = 1024 * 1024 * 1024
+MAX_DB_BYTES = 128 * 1024 * 1024  # provisional PV5-1 cap (plan §3)
+MAX_CASES = 50_000  # every case summary is materialized once per snapshot
 MAX_SQL_BYTES = 1024 * 1024
 
 # Stable exit codes for each refusal (the preview exits with them; docs list them).
@@ -77,6 +78,7 @@ ERRORS: dict[str, int] = {
     "snapshot_changed": 24,
     "snapshot_unexpected_file": 25,
     "snapshot_too_large": 26,
+    "snapshot_publisher_untrusted": 27,
 }
 
 
@@ -103,9 +105,10 @@ class _Strict(BaseModel):
 
 
 class SourceInfo(_Strict):
-    schema_version: int
-    package_version: str = Field(min_length=1, max_length=64)
-    code_commit: str = Field(pattern=r"^[0-9a-f]{7,64}$")
+    engine_schema_version: int
+    dashboard_schema_version: int
+    package_version: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._+-]+$")
+    code_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,64}$")
 
 
 class PolicyInfo(_Strict):
@@ -133,13 +136,15 @@ class ExporterInfo(_Strict):
 
 
 class Manifest(_Strict):
-    format: Literal["bs-snapshot/1"]
+    format: Literal["bs-dashboard-snapshot/1"]
     snapshot_id: str = Field(pattern=SNAPSHOT_ID.pattern)
     created_at: float = Field(gt=0)
     mode: Literal["production", "lab", "development"]
+    publisher_uid: int = Field(ge=0)
     source: SourceInfo
     policy: PolicyInfo
     registry: RegistryInfo
+    counts: dict[str, int]
     db: DbInfo
     exporter: ExporterInfo
 
@@ -149,7 +154,7 @@ class Manifest(_Strict):
 _OK, _DENY = sqlite3.SQLITE_OK, sqlite3.SQLITE_DENY
 
 # Phase 1: the structure, schema-version and integrity checks.
-_PHASE1_READ = frozenset({"sqlite_master", "sqlite_schema", "schema_migrations"})
+_PHASE1_READ = frozenset({"sqlite_master", "sqlite_schema", "dashboard_schema"})
 _PHASE1_PRAGMA = frozenset({"quick_check"})
 # Phase 2: what the triage readers and the pre-pass use, and nothing else. A test records
 # every callback the readers make and compares it with these sets.
@@ -415,11 +420,21 @@ def _read_all(fd: int, size: int) -> bytes:
 # --- open -----------------------------------------------------------------------------------
 
 
-def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
+def open_snapshot(
+    root: str,
+    *,
+    publisher_uid: int | None = None,
+    allow_same_owner: bool = False,
+    max_db_bytes: int = MAX_DB_BYTES,
+    max_cases: int = MAX_CASES,
+) -> Snapshot:
     """Validate and open the snapshot that `<root>/CURRENT` names, or raise SnapshotError.
 
+    `publisher_uid` is the trusted publisher account (from the root-owned dashboard
+    configuration): every published file must belong to it and the manifest must name it.
     `allow_same_owner` is for development only: it relaxes the rule that the snapshot
-    belongs to another account, and only for a manifest in `development` mode."""
+    belongs to another account, and only for a manifest in `development` mode; the
+    publisher is then this account."""
     try:
         root_fd, fds, ancestor_owners = _walk_to_root(str(root))
     except OSError as e:
@@ -457,9 +472,7 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
         try:
             manifest = Manifest.model_validate_json(raw)
         except (ValueError, ValidationError) as e:
-            raise SnapshotError(
-                "manifest_invalid", "the manifest does not match bs-snapshot/1"
-            ) from e
+            raise SnapshotError("manifest_invalid", f"the manifest does not match {FORMAT}") from e
         if manifest.snapshot_id != snapshot_id:
             raise SnapshotError("manifest_invalid", "the manifest's id differs from CURRENT")
         same_owner = allow_same_owner and manifest.mode == "development"
@@ -467,6 +480,15 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
             raise SnapshotError(
                 "snapshot_writable", "--allow-same-owner applies only to development snapshots"
             )
+        trusted = os.geteuid() if same_owner and publisher_uid is None else publisher_uid
+        if trusted is None:
+            raise SnapshotError("snapshot_publisher_untrusted", "no trusted publisher configured")
+        if manifest.publisher_uid != trusted:
+            raise SnapshotError(
+                "snapshot_publisher_untrusted", "the manifest names another publisher"
+            )
+        if manifest.counts.get("cases", 0) > max_cases:
+            raise SnapshotError("snapshot_too_large", f"more than {max_cases} cases")
 
         # Check 8: open the database once; everything below uses this descriptor.
         db_fd = _open_regular(dir_fd, DB_FILE, "snapshot_vanished")
@@ -494,13 +516,17 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
         owner = st.st_uid
         if {os.fstat(f).st_uid for f in (root_fd, dir_fd, mfd)} | {current_owner} != {owner}:
             raise SnapshotError("snapshot_writable", "the snapshot files have different owners")
+        if owner != trusted:
+            raise SnapshotError(
+                "snapshot_publisher_untrusted", "the files belong to another account"
+            )
         if not ancestor_owners <= {0, owner}:
             raise SnapshotError(
                 "snapshot_linked", "a directory on the path belongs to another account"
             )
 
-        if st.st_size > MAX_DB_BYTES:
-            raise SnapshotError("snapshot_too_large", f"larger than {MAX_DB_BYTES} bytes")
+        if st.st_size > max_db_bytes:
+            raise SnapshotError("snapshot_too_large", f"larger than {max_db_bytes} bytes")
         identity = _identity(st)
         data = _read_all(db_fd, st.st_size)
         if len(data) != manifest.db.size or len(data) != st.st_size:
@@ -528,7 +554,7 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
         # Check 10: SQLite gets exactly the hashed bytes (an in-memory copy), hardened,
         # under the phase-1 authorizer. Nothing on disk is opened by SQLite.
         try:
-            conn = sqlite3.connect(":memory:", isolation_level=None)
+            conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
             conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
             conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
             conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
@@ -545,18 +571,25 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
 
         # Check 11: schema version.
         try:
-            version = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            rows = conn.execute(
+                "SELECT version, engine_schema_version FROM dashboard_schema"
+            ).fetchall()
         except sqlite3.DatabaseError as e:
             raise SnapshotError("snapshot_schema_unsupported", type(e).__name__) from e
-        if version != schema_v5.SCHEMA_VERSION or version != manifest.source.schema_version:
-            raise SnapshotError("snapshot_schema_unsupported", f"schema v{version}")
-        # Check 12: the exact v5 structure.
+        expected = (schema.VERSION, schema.ENGINE_SCHEMA_VERSION)
+        declared = (
+            manifest.source.dashboard_schema_version,
+            manifest.source.engine_schema_version,
+        )
+        if rows != [expected] or declared != expected:
+            raise SnapshotError("snapshot_schema_unsupported", "dashboard schema version")
+        # Check 12: the exact reduced structure.
         try:
-            structure = schema_v5.structure_sha256(conn)
+            structure = schema.structure_sha256(conn)
         except sqlite3.DatabaseError as e:
             raise SnapshotError("snapshot_structure_unexpected", type(e).__name__) from e
-        if structure != schema_v5.STRUCTURE_SHA256:
-            raise SnapshotError("snapshot_structure_unexpected", "differs from schema v5")
+        if structure != schema.STRUCTURE_SHA256:
+            raise SnapshotError("snapshot_structure_unexpected", "differs from dashboard v1")
         # Check 13: integrity.
         try:
             rows = conn.execute("PRAGMA quick_check").fetchall()
@@ -567,7 +600,7 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
 
         # Check 15 (before the pre-pass, which reads under the same rules as the readers).
         conn.set_authorizer(phase2_authorizer)
-        unreadable = _prepass(conn)
+        unreadable = _prepass(conn, manifest.counts)
 
         return Snapshot(
             conn=conn,
@@ -591,15 +624,30 @@ def open_snapshot(root: str, *, allow_same_owner: bool = False) -> Snapshot:
         raise
 
 
-def _prepass(conn: sqlite3.Connection) -> dict[int, str]:
-    """Check 14: every stored decision must be readable by this version, and each case's
-    `score_id` must name its latest score row (the Queue reads one, the case page the
-    other). Failures are recorded per case; they never hide the other cases."""
+def _prepass(conn: sqlite3.Connection, counts: dict[str, int]) -> dict[int, str]:
+    """Check 14, streamed one row at a time. Each case's `score_id` must name its latest
+    score row (the Queue reads one, the case page the other), and that row must carry a
+    readable bundle and result. Every other score row must carry neither (the reduced
+    export keeps evidence only for the current row). Failures are recorded per case and
+    never hide the other cases. The `cases` and `scores` row counts must equal the
+    manifest's; the other tables' counts are recorded only (the sha256 binds the whole file)."""
     unreadable: dict[int, str] = {}
     try:
+        current: dict[int, int | None] = {}
+        for case_id, score_id in conn.execute("SELECT id, score_id FROM cases ORDER BY id"):
+            current[case_id] = score_id
+        if len(current) != counts.get("cases"):
+            raise SnapshotError("manifest_invalid", "the case count differs from the manifest")
+        latest: dict[int, int] = {}
+        n = 0
         for score_id, case_id, result_json, bundle_json in conn.execute(
             "SELECT id, case_id, result_json, bundle_json FROM scores ORDER BY id"
         ):
+            n += 1
+            latest[case_id] = score_id
+            carries = result_json is not None or bundle_json is not None
+            if not carries:
+                continue
             try:
                 PolicyResult.model_validate_json(result_json)
                 EvidenceBundle.model_validate_json(bundle_json)
@@ -607,11 +655,19 @@ def _prepass(conn: sqlite3.Connection) -> dict[int, str]:
                 unreadable.setdefault(
                     case_id, f"score row {score_id} cannot be read by this version"
                 )
-        for case_id, score_id, latest in conn.execute(
-            "SELECT c.id, c.score_id, (SELECT MAX(s.id) FROM scores s WHERE s.case_id = c.id)"
-            " FROM cases c ORDER BY c.id"
-        ):
-            if score_id != latest:
+            if score_id != current.get(case_id):
+                # Allowed only on the latest row (checked below, once it is known).
+                unreadable.setdefault(case_id, "_carries_" + str(score_id))
+        if n != counts.get("scores"):
+            raise SnapshotError("manifest_invalid", "the score count differs from the manifest")
+        for case_id, reason in list(unreadable.items()):
+            if reason.startswith("_carries_"):
+                if int(reason[9:]) == latest.get(case_id):
+                    unreadable[case_id] = "the case's current score is not its latest score row"
+                else:
+                    unreadable[case_id] = "a historical score row carries evidence"
+        for case_id, score_id in current.items():
+            if score_id != latest.get(case_id):
                 unreadable.setdefault(
                     case_id, "the case's current score is not its latest score row"
                 )

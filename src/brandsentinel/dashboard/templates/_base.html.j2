@@ -2,8 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{% if not served %}
 <meta http-equiv="Content-Security-Policy" content="{{ csp }}">
-<meta name="referrer" content="no-referrer">
+{% else %}
+<meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+<script src="/static/htmx.min.js" defer></script>
+{% endif %}
+<meta name="referrer" content="{{ referrer }}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}BrandSentinel{% endblock %} · BrandSentinel</title>
 <style>{{ css }}</style>
@@ -12,6 +17,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="page-head">
   <p class="eyebrow">BrandSentinel · analyst workspace</p>
+  {% if attention %}<p class="attention" role="status">{{ attention }}</p>{% endif %}
   {% if info %}
   <p class="banner{% if info.mode == 'development' %} banner-dev{% endif %}">{{ info.banner }}{% if info.same_owner_allowed %} Same-owner check relaxed for development.{% endif %}</p>
   {% endif %}
@@ -33,7 +39,7 @@
 </main>
 {% if info %}
 <footer class="footer">
-  <p class="prov mono">Snapshot {{ info.snapshot_id }} · {{ info.mode }} · schema v{{ info.schema_version }} · {{ info.package_version }} at {{ info.code_commit }} · policy {{ info.policy_version }} (policy file {{ info.policy_sha256[:12] }}, rules file {{ info.rules_sha256[:12] }}) · registry {{ info.registry_digest[:16] }} · exporter {{ info.exporter }} · words from {{ V.contract }}</p>
+  <p class="prov mono">Snapshot {{ info.snapshot_id }} · {{ info.mode }} · engine schema v{{ info.schema_version }}, dashboard snapshot v{{ info.dashboard_schema_version }} · {{ info.package_version }} at {{ info.code_commit }} · policy {{ info.policy_version }} (policy file {{ info.policy_sha256[:12] }}, rules file {{ info.rules_sha256[:12] }}) · registry {{ info.registry_digest[:16] }} · exporter {{ info.exporter }} · words from {{ V.contract }}</p>
 </footer>
 {% endif %}
 </body>

@@ -63,9 +63,22 @@ def _mark(state: V.State) -> Mark:
 
 
 def _v(value: Any, limit: int = 2000) -> str:
-    """Any stored string, as shown: DNS names and URLs defanged, invisible characters
-    made visible, length capped. Names never become links; templates still escape."""
-    return visible_text(defang_names(value if isinstance(value, str) else str(value)), limit)
+    """Any stored string, as shown: capped to `limit` source characters first (F7: no
+    transformation sees more), then DNS names, IP literals and URLs defanged and invisible
+    characters made visible. Names never become links; templates still escape."""
+    return _shown(value, limit, defang_names)
+
+
+def _u(value: Any, limit: int = 500) -> str:
+    """A stored URL, capped first, then defanged as a URL."""
+    return _shown(value, limit, defang_url)
+
+
+def _shown(value: Any, limit: int, transform) -> str:
+    text = value if isinstance(value, str) else str(value)
+    extra = len(text) - limit
+    out = visible_text(transform(text[:limit]), limit=10 * limit + 64)
+    return out + (f" … {extra} more characters not shown" if extra > 0 else "")
 
 
 def _codes(values) -> tuple[str, ...]:
@@ -89,6 +102,7 @@ class SnapshotInfo:
     banner: str
     same_owner_allowed: bool
     schema_version: int
+    dashboard_schema_version: int
     package_version: str
     code_commit: str
     policy_version: str
@@ -119,9 +133,10 @@ def snapshot_info(snap: Snapshot, now: float | None = None) -> SnapshotInfo:
         mode=m.mode,
         banner=V.MODE_BANNERS[m.mode],
         same_owner_allowed=snap.same_owner_allowed,
-        schema_version=m.source.schema_version,
+        schema_version=m.source.engine_schema_version,
+        dashboard_schema_version=m.source.dashboard_schema_version,
         package_version=_v(m.source.package_version, 64),
-        code_commit=_v(m.source.code_commit, 64),
+        code_commit=_v(m.source.code_commit or "unknown commit", 64),
         policy_version=_v(m.policy.version, 64),
         policy_sha256=_v(m.policy.policy_sha256, 64),
         rules_sha256=_v(m.policy.rules_sha256, 64),
@@ -427,9 +442,7 @@ def _sections(b) -> tuple[EvidenceSection, ...]:
                 if s.unicode_host and s.unicode_host != s.host
                 else None,
                 Field_("Registrable domain", _or_not_recorded(s.registrable_domain), True),
-                Field_("Subject URL", _v(defang_url(s.subject_url), 500), True)
-                if s.subject_url
-                else None,
+                Field_("Subject URL", _u(s.subject_url, 500), True) if s.subject_url else None,
                 Field_("Case status", _v(s.status, 40), True),
             )
             if f is not None
@@ -488,9 +501,7 @@ def _sections(b) -> tuple[EvidenceSection, ...]:
                 Field_("Outcome", _v(h.outcome or "not recorded", 60), True),
                 Field_("Status", "not recorded" if h.status is None else str(int(h.status)), True),
                 Field_("Final host", _or_not_recorded(h.final_host), True),
-                Field_("Final URL", _v(defang_url(h.final_url), 500), True)
-                if h.final_url
-                else None,
+                Field_("Final URL", _u(h.final_url, 500), True) if h.final_url else None,
                 Field_("Error", _error_kind(h.error), True) if h.error else None,
                 *(
                     Field_(
@@ -767,3 +778,110 @@ def _empty_case(info: SnapshotInfo, case_id: int, name: NameForms, *, unreadable
 
 def case_ids(view: QueueView) -> tuple[int, ...]:
     return tuple(r.case_id for r in (*view.scored, *view.unscored, *view.unreadable))
+
+
+# --- served Queue: validated filters and paging (PV5-1) -----------------------------------
+
+PER_PAGE = 100
+SHOW = (("all", "All cases"), ("scored", "Scored"), ("unscored", "Not scored yet"),
+        ("unreadable", "Cannot be read"))  # fmt: skip
+
+
+def _category_options() -> tuple[tuple[str, str], ...]:
+    from brandsentinel.policy.scorer import CATEGORIES
+
+    return (("", "Any category"), *((c, c) for c in CATEGORIES))
+
+
+PRIORITY_OPTIONS = (("", "Any priority"), *((k, w) for k, w in V.PRIORITY_WORDS.items()))
+
+
+class FilterError(ValueError):
+    """A query parameter outside its fixed set; the request is refused, not guessed."""
+
+
+@dataclass(frozen=True)
+class QueueFilter:
+    priority: str = ""
+    category: str = ""
+    show: str = "all"
+    page: int = 1
+    # Filled by `filter_queue`.
+    total: int = 0
+    group_totals: tuple[int, int, int] = (0, 0, 0)  # scored, unscored, unreadable (matching)
+    start: int = 0
+    end: int = 0
+    prev: tuple = ()
+    next: tuple = ()
+    priority_options: tuple = PRIORITY_OPTIONS
+    category_options: tuple = ()
+    show_options: tuple = SHOW
+
+    @classmethod
+    def parse(cls, params) -> QueueFilter:
+        """Only fixed codes and a bounded page number are accepted."""
+        allowed = {"priority", "category", "show", "page"}
+        if set(params) - allowed or any(len(params.getlist(k)) > 1 for k in params):
+            raise FilterError("unexpected parameter")
+        priority = params.get("priority", "")
+        category = params.get("category", "")
+        show = params.get("show", "all")
+        page_text = params.get("page", "1")
+        if priority not in dict(PRIORITY_OPTIONS):
+            raise FilterError("priority")
+        if category not in dict(_category_options()):
+            raise FilterError("category")
+        if show not in dict(SHOW):
+            raise FilterError("show")
+        if not page_text.isdigit() or not 1 <= int(page_text) <= 10_000:
+            raise FilterError("page")
+        return cls(priority=priority, category=category, show=show, page=int(page_text))
+
+    def params(self, page: int) -> dict:
+        return {"priority": self.priority, "category": self.category,
+                "show": "" if self.show == "all" else self.show, "page": page}  # fmt: skip
+
+
+def _row_matches(r: QueueRow, f: QueueFilter, priority_code: dict) -> bool:
+    if f.priority and priority_code.get(r.priority) != f.priority:
+        return False
+    return not (f.category and r.category != f.category)
+
+
+def filter_queue(base: QueueView, f: QueueFilter) -> tuple[QueueView, QueueFilter]:
+    """Filter and page a Queue view that was built once for the snapshot. Scored, unscored
+    and unreadable cases stay separate groups, in that order, and are paged together: a
+    page holds at most PER_PAGE rows of all three, and the counts cover all three. Unscored
+    and unreadable cases have no readable priority or category, so a priority or category
+    filter never matches them."""
+    import dataclasses
+
+    words = {w: k for k, w in V.PRIORITY_WORDS.items()}
+    unfiltered = not f.priority and not f.category
+    scored = [r for r in base.scored if f.show in ("all", "scored") and _row_matches(r, f, words)]
+    unscored = list(base.unscored) if f.show in ("all", "unscored") and unfiltered else []
+    unreadable = list(base.unreadable) if f.show in ("all", "unreadable") and unfiltered else []
+    rows = [(0, r) for r in scored] + [(1, r) for r in unscored] + [(2, u) for u in unreadable]
+    total = len(rows)
+    pages = max(1, -(-total // PER_PAGE))
+    page = min(f.page, pages)
+    lo, hi = (page - 1) * PER_PAGE, min(page * PER_PAGE, total)
+    shown = rows[lo:hi]
+    view = dataclasses.replace(
+        base,
+        scored=tuple(r for g, r in shown if g == 0),
+        unscored=tuple(r for g, r in shown if g == 1),
+        unreadable=tuple(r for g, r in shown if g == 2),
+    )
+    filt = dataclasses.replace(
+        f,
+        page=page,
+        total=total,
+        group_totals=(len(scored), len(unscored), len(unreadable)),
+        start=lo + 1 if total else 0,
+        end=hi,
+        prev=tuple(f.params(page - 1).items()) if page > 1 else (),
+        next=tuple(f.params(page + 1).items()) if page < pages else (),
+        category_options=_category_options(),
+    )
+    return view, filt

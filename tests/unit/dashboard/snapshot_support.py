@@ -1,9 +1,8 @@
-"""Test-only stand-in for the snapshot exporter (PV5-0 has no exporter).
+"""Dashboard test helpers: publish snapshots with the real exporter, and tamper with them.
 
-It follows the publication contract in `brandsentinel/dashboard/snapshot.py`: copy with
-the SQLite online backup API, switch the copy to rollback-journal mode, integrity-check,
-hash, write the manifest, remove write bits, rename into place, then replace CURRENT.
-Only the dashboard tests load this module; it is not shared test infrastructure.
+`make_snapshot` runs `dashboard.export.publish` on a test store's open connection, so the
+reader is tested against what the exporter actually writes. Only the dashboard tests load
+this module; it is not shared test infrastructure.
 """
 
 from __future__ import annotations
@@ -11,9 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import secrets
 import sqlite3
-import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -23,15 +20,10 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def policy_info() -> dict:
-    import yaml
+def provenance():
+    from brandsentinel.dashboard.export import provenance as prov
 
-    policy = REPO / "config" / "policy.yaml"
-    return {
-        "version": str(yaml.safe_load(policy.read_text(encoding="utf-8"))["version"]),
-        "policy_sha256": _sha256(policy),
-        "rules_sha256": _sha256(REPO / "src" / "brandsentinel" / "policy" / "rules.py"),
-    }
+    return prov(REPO / "config" / "policy.yaml", REPO / "registry" / "lab-overlay.yaml", "00f9823")
 
 
 def make_snapshot(
@@ -46,65 +38,27 @@ def make_snapshot(
     publish_current: bool = True,
 ) -> Path:
     """Publish a snapshot of `conn`'s database under `root`. Returns the snapshot dir."""
-    root.mkdir(mode=0o750, parents=True, exist_ok=True)
-    created = time.time() if created_at is None else created_at
-    sid = snapshot_id or (
-        time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(created)) + "-" + secrets.token_hex(4)
+    from brandsentinel.dashboard.export import publish
+
+    final = publish(
+        root,
+        conn,
+        mode=mode,
+        prov=provenance(),
+        now=created_at,
+        snapshot_id=snapshot_id,
+        edit_manifest=edit_manifest,
+        publish_current=publish_current,
     )
-    incoming = root / ".incoming" / sid
-    incoming.mkdir(parents=True)
-    db = incoming / "store.sqlite"
-    dest = sqlite3.connect(db, isolation_level=None)
-    conn.backup(dest)
-    if not wal_header:
-        mode_now = dest.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
-        assert mode_now == "delete"
-    integrity = dest.execute("PRAGMA integrity_check").fetchone()[0]
-    page_size = dest.execute("PRAGMA page_size").fetchone()[0]
-    page_count = dest.execute("PRAGMA page_count").fetchone()[0]
-    dest.close()
-    for extra in ("-wal", "-shm", "-journal"):
-        assert not (incoming / f"store.sqlite{extra}").exists()
-    header = db.read_bytes()[18:20]
-    assert header == (b"\x02\x02" if wal_header else b"\x01\x01"), header
-    manifest = {
-        "format": "bs-snapshot/1",
-        "snapshot_id": sid,
-        "created_at": created,
-        "mode": mode,
-        "source": {
-            "schema_version": conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[
-                0
-            ],
-            "package_version": "0.2.1",
-            "code_commit": "00f9823",
-        },
-        "policy": policy_info(),
-        "registry": {"digest": _sha256(REPO / "registry" / "lab-overlay.yaml")[:16]},
-        "db": {
-            "file": "store.sqlite",
-            "size": db.stat().st_size,
-            "sha256": _sha256(db),
-            "page_size": page_size,
-            "page_count": page_count,
-            "integrity_check": integrity,
-        },
-        "exporter": {"name": "test-make-snapshot", "version": "1"},
-    }
-    if edit_manifest:
-        edit_manifest(manifest)
-    (incoming / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    for f in ("store.sqlite", "manifest.json"):
-        os.chmod(incoming / f, 0o440)
-    final = root / sid
-    # A directory needs its own write bit to be renamed (its ".." entry changes), so the
-    # directory is sealed after the rename and before CURRENT names it.
-    os.rename(incoming, final)
-    os.chmod(final, 0o550)  # noqa: S103  test permissions, read-only seal or a deliberate fault
-    if publish_current:
-        tmp = root / ".CURRENT.tmp"
-        tmp.write_text(sid + "\n", encoding="ascii")
-        os.replace(tmp, root / "CURRENT")
+    if wal_header:
+        writable(final)
+        c = sqlite3.connect(final / "store.sqlite", isolation_level=None)
+        c.execute("PRAGMA journal_mode = WAL")
+        c.close()
+        for extra in ("-wal", "-shm"):
+            (final / f"store.sqlite{extra}").unlink(missing_ok=True)
+        reseal(final)
+        refresh_digest(final)
     return final
 
 

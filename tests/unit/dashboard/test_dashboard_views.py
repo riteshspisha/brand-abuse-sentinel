@@ -195,7 +195,7 @@ def test_the_mode_banner_follows_the_manifest(seeded, snap_root, mode, monkeypat
     else:
         real = os.geteuid()
         monkeypatch.setattr(S.os, "geteuid", lambda: real + 4242)
-        snap = open_snapshot(str(snap_root))
+        snap = open_snapshot(str(snap_root), publisher_uid=real)
     with snap:
         info = queue_view(snap).info
     assert info.mode == mode

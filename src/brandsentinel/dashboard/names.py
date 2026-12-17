@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -77,10 +78,18 @@ def _defang_authority(authority: str) -> str:
     return (userinfo.replace(".", "[.]") + at if at else "") + defang_host(host) + colon + port
 
 
+# Processing bound (F7): defanging never sees more than this many characters of one value.
+# Engine values are capped well below it (facts 4096 characters, bundle fields 200-1000);
+# callers cap to their display limit first, and this is the backstop.
+MAX_DEFANG_INPUT = 16384
+
+
 def defang_url(url: str) -> str:
     """`https://a.example.test/x` -> `hxxps://a.example[.]test/x`. Other schemes keep
     their name with the colon bracketed (`javascript[:]…`); a value with no scheme has
-    its authority defanged; URLs nested in the rest are defanged too."""
+    its authority defanged. The rest, including any nested URLs, is handled by flat
+    regular-expression passes: no recursion, linear in the (capped) input."""
+    url = url[:MAX_DEFANG_INPUT]
     m = _URL.match(url)
     if m and (m.group(2) or "." not in m.group(1)):
         scheme, slashes, authority, rest = m.groups()
@@ -89,13 +98,14 @@ def defang_url(url: str) -> str:
             head = ("hxxp" if low == "http" else "hxxps") + ":" + (slashes or "")
         else:
             head = scheme + "[:]" + (slashes or "")
-        return head + _defang_authority(authority) + defang_names(rest)
+        return head + _defang_authority(authority) + _defang_flat(rest)
     m = _SCHEMELESS.match(url)
     slashes, authority, rest = m.groups()
-    return (slashes or "") + _defang_authority(authority) + defang_names(rest)
+    return (slashes or "") + _defang_authority(authority) + _defang_flat(rest)
 
 
 _URL_IN_TEXT = re.compile(r"\bhttps?://[^\s<>\"']+", re.I)
+_SCHEME_IN_TEXT = re.compile(r"\b(h)tt(ps?)(://)", re.I)
 # A DNS name: labels of letters (any script), digits and hyphens, ending in a label that
 # starts with a letter, so version numbers and decimals are left alone. IDNA also treats
 # U+3002, U+FF0E and U+FF61 as label separators. Over-defanging is harmless.
@@ -133,13 +143,41 @@ def _defang_name(name: str) -> str:
     return defang_host(name)
 
 
-def defang_names(text: str) -> str:
-    """Defang every http(s) URL, DNS name (any script) and IPv4 literal in free text.
-    This stops accidental navigation; HTML escaping and the absence of links are
-    separate controls."""
-    text = _URL_IN_TEXT.sub(lambda m: defang_url(m.group(0)), text)
+# An IPv6 literal candidate: one maximal run of hex digits, colons and dots, matched
+# possessively (`++`), so a run followed by a word character fails at once instead of
+# backtracking (the earlier three-star pattern was cubic on hostile input). The run is then
+# validated with `ipaddress`, so clock times (08:53:20) and engine references (fact:12) are
+# left alone. Trailing dots (end of a sentence) are not part of the address.
+_IPV6_CANDIDATE = re.compile(r"(?<![\w:.\[])[0-9A-Fa-f:.]++(?![\w\[])")
+
+
+def _ipv6(m: re.Match) -> str:
+    run = m.group(0)
+    text = run.rstrip(".")
+    if text.count(":") < 2:
+        return run
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return run
+    return text.replace(":", "[:]") + run[len(text) :]
+
+
+def _defang_flat(text: str) -> str:
+    """Names, IPv4 and IPv6 literals and nested http(s) schemes, each in one pass."""
+    text = _SCHEME_IN_TEXT.sub(lambda m: m.group(1) + "xx" + m.group(2) + m.group(3), text)
     text = _NAME_IN_TEXT.sub(lambda m: _defang_name(m.group(0)), text)
-    return _IPV4_IN_TEXT.sub(lambda m: m.group(0).replace(".", "[.]"), text)
+    text = _IPV4_IN_TEXT.sub(lambda m: m.group(0).replace(".", "[.]"), text)
+    return _IPV6_CANDIDATE.sub(_ipv6, text)
+
+
+def defang_names(text: str) -> str:
+    """Defang every http(s) URL, DNS name (any script), IPv4 and IPv6 literal in free
+    text, without recursion and within `MAX_DEFANG_INPUT` characters. This stops
+    accidental navigation; HTML escaping and the absence of links are separate controls."""
+    text = text[:MAX_DEFANG_INPUT]
+    text = _URL_IN_TEXT.sub(lambda m: defang_url(m.group(0)), text)
+    return _defang_flat(text)
 
 
 defang_in_text = defang_names  # earlier name

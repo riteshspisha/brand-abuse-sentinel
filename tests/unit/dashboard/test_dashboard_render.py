@@ -60,7 +60,7 @@ ELEMENTS = {
 }
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
 HREF = re.compile(r"^(index\.html|case-\d+\.html|#main)$")
-ID = re.compile(r"^(main|h-[a-z0-9-]+)$")
+ID = re.compile(r"^(main|queue-results|h-[a-z0-9-]+)$")
 
 
 ATTRIBUTE_RULES = {
@@ -315,9 +315,29 @@ def test_dashboard_sources_never_turn_off_escaping():
         r"\|\s*safe\b|Markup|markupsafe|__html__|autoescape\s*=\s*False|select_autoescape"
         r"|\{%-?\s*autoescape|from_string|style=|<script|<img|<form|<iframe|hx-on"
     )
+    # PV5-1 served mode needs exactly: the sign-in form, the Queue filter form, and one
+    # same-origin htmx <script> in the base template (inside `{% if served %}`).
+    allowed = {
+        "login.html.j2": {"<form"},
+        "queue_filters.html.j2": {"<form"},
+        "_base.html.j2": {"<script"},
+    }
     for path in [*DASHBOARD.rglob("*.py"), *DASHBOARD.rglob("*.j2")]:
         text = path.read_text(encoding="utf-8")
-        assert not banned.search(text), (path.name, banned.search(text).group(0))
+        hits = {m.group(0) for m in banned.finditer(text)} - allowed.get(path.name, set())
+        assert not hits, (path.name, hits)
+    base = (DASHBOARD / "templates" / "_base.html.j2").read_text(encoding="utf-8")
+    assert base.count("<script") == 1
+    assert (
+        '<script src="/static/htmx.min.js" defer></script>' in base.split("{% if not served %}")[1]
+    )
+
+
+def test_the_static_preview_still_has_no_form_or_script(published):
+    *_, root, _ = published
+    for name, html in pages(root).items():
+        low = html.lower()
+        assert "<form" not in low and "<script" not in low and "htmx" not in low, name
 
 
 def test_every_error_has_a_page_with_its_code_and_no_data():

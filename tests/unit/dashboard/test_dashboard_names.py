@@ -139,3 +139,94 @@ def test_ip_literals_and_names_in_any_script_are_defanged_in_free_text(text, exp
 )
 def test_versions_and_numbers_are_left_alone(text):
     assert defang_in_text(text) == text
+
+
+# --- F7: bounded, non-recursive defanging (PV5-1) ---------------------------------------
+
+import sys  # noqa: E402
+import time  # noqa: E402
+
+from brandsentinel.dashboard.names import MAX_DEFANG_INPUT  # noqa: E402
+
+
+def _nested(n: int) -> str:
+    return "".join(f"http://a{i}.example.test/?u=" for i in range(n))
+
+
+@pytest.mark.parametrize("size", [4096, 64 * 1024, 1024 * 1024])
+def test_deeply_nested_urls_never_recurse(size):
+    text = _nested(size // 25 + 1)[:size]
+    assert sys.getrecursionlimit() == 1000  # the default; no test raises it
+    out = defang_in_text(text)
+    assert "http://" not in out and "hxxp://" in out
+    out2 = defang_url(text)
+    assert "http://" not in out2
+
+
+def test_input_is_capped_before_processing():
+    text = "x " * (MAX_DEFANG_INPUT)
+    assert len(defang_in_text(text)) <= MAX_DEFANG_INPUT
+
+
+def _time(fn, arg) -> float:
+    best = 1e9
+    for _ in range(3):
+        t = time.perf_counter()
+        fn(arg)
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: _nested(n // 25 + 1)[:n],
+        lambda n: ("a." * n)[:n] + "_",
+        lambda n: "." * n,
+        lambda n: ("1." * n)[:n],
+        lambda n: ("a:" * n)[:n],
+        lambda n: ("1:" * n)[:n] + "g",
+        lambda n: ("a:" * n)[:n] + "_",
+    ],
+    ids=[
+        "nested-urls", "label-run", "dot-run", "digit-dots", "colon-run",
+        "colon-run-word-suffix", "colon-run-underscore-suffix",
+    ],
+)  # fmt: skip
+def test_processing_time_grows_linearly(make):
+    small, large = make(1024), make(16 * 1024)  # 16x the input, within the input cap
+    ratio = _time(defang_in_text, large) / max(_time(defang_in_text, small), 1e-6)
+    assert ratio < 16 * 4, ratio  # linear with generous noise; quadratic would be ~256
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("from 2001:db8::1 now", "from 2001[:]db8[:][:]1 now"),
+        ("fe80::1", "fe80[:][:]1"),
+        ("at 08:53:20 UTC", "at 08:53:20 UTC"),
+        ("fact:12 artifact:ab12", "fact:12 artifact:ab12"),
+        ("reach ::1.", "reach [:][:]1."),
+        ("2001:db8::1g", "2001:db8::1g"),
+        ("x2001:db8::1", "x2001:db8::1"),
+    ],
+)
+def test_ipv6_literals_are_defanged_and_clock_times_are_not(text, expected):
+    assert defang_in_text(text) == expected
+
+
+@pytest.mark.parametrize("text", ["1:" * 2048 + "g", "a:" * 2048 + "_", "f:" * 2048 + "z"])
+def test_a_colon_run_with_a_failing_suffix_does_not_backtrack(text):
+    """Hostile page data (a 2 KiB Location header, a title) reaches the IPv6 pass. The
+    PV5-1 review found cubic backtracking there: 4 KiB took seconds, holding the GIL."""
+    t = time.perf_counter()
+    assert defang_in_text(text) == text
+    assert time.perf_counter() - t < 0.5
+
+
+def test_the_not_shown_count_refers_to_capped_source_characters():
+    from brandsentinel.dashboard.views import _v
+
+    out = _v("a.example.test " + "x" * 100, limit=20)
+    assert out.startswith("a.example[.]test")
+    assert out.endswith("… 95 more characters not shown")

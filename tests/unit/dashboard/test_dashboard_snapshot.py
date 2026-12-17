@@ -133,14 +133,20 @@ def test_the_dashboard_never_references_the_live_store_writers():
                 names.update(a.name for a in node.names)
                 assert node.module != "brandsentinel.store.db", path
                 assert node.module != "brandsentinel.config", path
-        hits = (names & banned) - ({"connect"} if path.name == "snapshot.py" else set())
+        allowed = {"connect"} if path.name in ("snapshot.py", "export.py") else set()
+        hits = (names & banned) - allowed
         assert not hits, (path.name, hits)
     # snapshot.py connects exactly once, to an in-memory database that receives the
     # hashed bytes through deserialize; SQLite never opens a file.
     text = (DASHBOARD / "snapshot.py").read_text(encoding="utf-8")
     assert text.count("sqlite3.connect(") == 1
-    assert 'sqlite3.connect(":memory:", isolation_level=None)' in text
+    assert 'sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)' in text
     assert text.count("conn.deserialize(data)") == 1
+    # export.py connects to an in-memory copy of the closed source and to its own new file.
+    text = (DASHBOARD / "export.py").read_text(encoding="utf-8")
+    assert text.count("sqlite3.connect(") == 2
+    assert 'sqlite3.connect(":memory:", isolation_level=None)' in text
+    assert "sqlite3.connect(db, isolation_level=None)" in text and "mode=ro" not in text
 
 
 def test_views_render_with_the_store_openers_disabled(published, monkeypatch):
@@ -283,7 +289,8 @@ def test_a_group_writable_root_is_refused(published):
 
 def test_files_owned_by_this_account_are_refused_without_the_development_flag(published):
     *_, root, _ = published
-    refused(root, "snapshot_writable", allow_same_owner=False)
+    refused(root, "snapshot_publisher_untrusted", allow_same_owner=False)
+    refused(root, "snapshot_writable", allow_same_owner=False, publisher_uid=os.geteuid())
 
 
 def test_the_development_flag_is_refused_for_a_production_snapshot(seeded, snap_root):
@@ -299,8 +306,9 @@ def test_another_owner_passes_the_owner_rule(published, monkeypatch):
     real = os.geteuid()
     monkeypatch.setattr(S.os, "geteuid", lambda: real + 4242)
     # The ancestors belong to this account, which is the snapshot's owner: allowed.
-    with open_snapshot(str(root)) as snap:
+    with open_snapshot(str(root), publisher_uid=real) as snap:
         assert not snap.same_owner_allowed
+    refused(root, "snapshot_publisher_untrusted", allow_same_owner=False, publisher_uid=real + 1)
 
 
 def test_an_acl_is_refused(published, monkeypatch):
@@ -374,18 +382,14 @@ def _tamper_db(snapshot_dir: Path, sql: str, params: tuple = ()) -> None:
 @pytest.mark.parametrize("version", [4, 6])
 def test_another_schema_version_is_refused(published, version):
     *_, root, snapshot_dir = published
-    if version == 4:
-        _tamper_db(snapshot_dir, "DELETE FROM schema_migrations WHERE version = 5")
-        rewrite_manifest(snapshot_dir, lambda m: m["source"].update(schema_version=4))
-    else:
-        _tamper_db(snapshot_dir, "INSERT INTO schema_migrations VALUES (6, 0)")
-        rewrite_manifest(snapshot_dir, lambda m: m["source"].update(schema_version=6))
+    _tamper_db(snapshot_dir, "UPDATE dashboard_schema SET engine_schema_version = ?", (version,))
+    rewrite_manifest(snapshot_dir, lambda m: m["source"].update(engine_schema_version=version))
     refused(root, "snapshot_schema_unsupported")
 
 
 def test_a_manifest_schema_version_that_differs_from_the_database_is_refused(published):
     *_, root, snapshot_dir = published
-    rewrite_manifest(snapshot_dir, lambda m: m["source"].update(schema_version=4))
+    rewrite_manifest(snapshot_dir, lambda m: m["source"].update(dashboard_schema_version=2))
     refused(root, "snapshot_schema_unsupported")
 
 
@@ -431,14 +435,21 @@ def refused_any(root):
     return e.value
 
 
-def test_the_structure_constant_equals_the_migrations(tmp_path):
-    from brandsentinel.dashboard.schema_v5 import STRUCTURE_SHA256, structure_sha256
+def test_the_structure_constant_equals_the_ddl_and_is_a_subset_of_schema_v5(tmp_path):
+    from brandsentinel.dashboard import schema_dashboard_v1 as D
     from brandsentinel.store.db import migrate
 
-    c = sqlite3.connect(tmp_path / "fresh.db", isolation_level=None)
-    migrate(c)
-    assert structure_sha256(c) == STRUCTURE_SHA256
+    c = sqlite3.connect(":memory:", isolation_level=None)
+    c.executescript(D.DDL)
+    assert D.structure_sha256(c) == D.STRUCTURE_SHA256
     c.close()
+    # Every exported column exists in the engine schema, with the same name.
+    full = sqlite3.connect(tmp_path / "fresh.db", isolation_level=None)
+    migrate(full)
+    for table, cols in D.COLUMNS.items():
+        have = {r[1] for r in full.execute(f"PRAGMA table_info({table})")}
+        assert set(cols) <= have, (table, set(cols) - have)
+    full.close()
 
 
 def test_a_file_changed_after_open_is_detected(published):
@@ -560,7 +571,7 @@ def test_a_hard_linked_database_is_refused(published, tmp_path):
 
 def test_a_missing_column_is_refused(published):
     *_, root, snapshot_dir = published
-    _tamper_db(snapshot_dir, "ALTER TABLE cases DROP COLUMN escalated")
+    _tamper_db(snapshot_dir, "ALTER TABLE cases DROP COLUMN updated_at")
     refused(root, "snapshot_structure_unexpected")
 
 

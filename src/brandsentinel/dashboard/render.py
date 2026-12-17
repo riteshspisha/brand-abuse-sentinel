@@ -4,12 +4,13 @@ Two render modes share the same templates:
 
 - `static` (PV5-0 preview): the stylesheet is inlined in one `<style>` element whose
   sha256 is in a CSP `<meta>`; links are `index.html` and `case-N.html`.
-- `served` (PV5-1, not built): an external stylesheet, the CSP sent as a header with
-  `style-src 'self'`, links `/` and `/cases/N`.
+- `served` (PV5-1, development): the same hashed inline stylesheet, the CSP sent as a
+  header (`served_csp`), htmx from this origin, links `/` and `/cases/N`.
 
 Nothing from data is ever an attribute except `datetime` (strict ISO-8601, produced by
-`iso()`) and classes taken from fixed tables. There is no script, image, form, frame or
-link to anything outside the preview.
+`iso()`) and classes taken from fixed tables. There is no image, frame or link to
+anything outside the dashboard. The static preview has no script or form; served mode adds
+only htmx from this origin and the sign-in form.
 """
 
 from __future__ import annotations
@@ -39,6 +40,26 @@ class StaticLinks:
 
     def case(self, case_id: int) -> str:
         return f"case-{int(case_id)}.html"
+
+
+@dataclass(frozen=True)
+class ServedLinks:
+    """Links for the served dashboard (PV5-1): one canonical origin, absolute paths.
+    `served` turns off the CSP meta tag (the policy is sent as a header) and loads htmx.
+    Query values come only from validated filters (fixed codes and integers)."""
+
+    font_base: str = "/static/fonts/"
+    served: bool = True
+
+    def queue(self, **params) -> str:
+        query = "&".join(f"{k}={v}" for k, v in params.items() if v not in (None, ""))
+        return "/" + (f"?{query}" if query else "")
+
+    def queue_partial(self) -> str:
+        return "/partials/queue"
+
+    def case(self, case_id: int) -> str:
+        return f"/cases/{int(case_id)}"
 
 
 def _env() -> Environment:
@@ -87,10 +108,48 @@ def csp_for(css: str) -> str:
     )
 
 
-def _render(template: str, links: StaticLinks, **context) -> str:
+def _render(template: str, links, **context) -> str:
+    context.setdefault("attention", "")
+    context.setdefault("referrer", "no-referrer")
     css = page_css(links)
     return _ENV.get_template(template).render(
-        css=css, csp=csp_for(css), links=links, V=_VOCAB, **context
+        css=css,
+        csp=csp_for(css),
+        links=links,
+        served=getattr(links, "served", False),
+        V=_VOCAB,
+        **context,
+    )
+
+
+def served_csp() -> str:
+    """The header policy for the served dashboard: the same hashed inline stylesheet,
+    plus htmx from this origin and its same-origin requests."""
+    css = page_css(ServedLinks())
+    digest = base64.b64encode(hashlib.sha256(css.encode("utf-8")).digest()).decode("ascii")
+    return (
+        "default-src 'none'; "
+        f"style-src 'sha256-{digest}'; "
+        "script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'none'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+
+
+def render_queue_partial(view, filt, links) -> str:
+    return _ENV.get_template("partials/queue_results.html.j2").render(
+        q=view, f=filt, links=links, served=True, V=_VOCAB
+    )
+
+
+# A browser sends `Origin: null` on a POST from a page whose referrer policy is
+# `no-referrer`, and sign-in requires the real origin. The sign-in page alone therefore
+# uses `same-origin`: nothing goes to another origin and its URL never holds the token.
+LOGIN_REFERRER_POLICY = "same-origin"
+
+
+def render_login(links, *, message: str = "") -> str:
+    return _render(
+        "login.html.j2", links, info=None, message=message, referrer=LOGIN_REFERRER_POLICY
     )
 
 
@@ -110,15 +169,20 @@ class _Vocab:
 _VOCAB = _Vocab()
 
 
-def render_queue(view: QueueView, links: StaticLinks | None = None) -> str:
-    return _render("queue.html.j2", links or StaticLinks(), q=view, info=view.info)
+def render_queue(view: QueueView, links=None, filt=None, attention: str = "") -> str:
+    return _render(
+        "queue.html.j2", links or StaticLinks(), q=view, info=view.info, f=filt,
+        attention=attention,
+    )  # fmt: skip
 
 
-def render_case(view: CaseView, links: StaticLinks | None = None) -> str:
-    return _render("case.html.j2", links or StaticLinks(), c=view, info=view.info)
+def render_case(view: CaseView, links=None, attention: str = "") -> str:
+    return _render(
+        "case.html.j2", links or StaticLinks(), c=view, info=view.info, attention=attention
+    )
 
 
-def render_missing_case(case_id: int, info: SnapshotInfo, links: StaticLinks | None = None) -> str:
+def render_missing_case(case_id: int, info: SnapshotInfo, links=None) -> str:
     return _render(
         "error.html.j2",
         links or StaticLinks(),
@@ -129,7 +193,7 @@ def render_missing_case(case_id: int, info: SnapshotInfo, links: StaticLinks | N
     )
 
 
-def render_error(code: str, links: StaticLinks | None = None) -> str:
+def render_error(code: str, links=None) -> str:
     """The page shown instead of any data when the snapshot is refused."""
     return _render(
         "error.html.j2",
@@ -202,5 +266,9 @@ KNOWN_CLASSES = frozenset(
         "group-title",
         "footer",
         "here",
+        "filters",
+        "pager",
+        "attention",
+        "login",
     }
 )

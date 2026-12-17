@@ -1,0 +1,19 @@
+<form class="filters" method="get" action="{{ links.queue() }}" hx-get="{{ links.queue_partial() }}" hx-target="#queue-results" hx-trigger="change" hx-push-url="true">
+  <label>Priority
+    <select name="priority">
+      {% for value, word in f.priority_options %}<option value="{{ value }}"{% if value == f.priority %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Category
+    <select name="category">
+      {% for value, word in f.category_options %}<option value="{{ value }}"{% if value == f.category %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Show
+    <select name="show">
+      {% for value, word in f.show_options %}<option value="{{ value }}"{% if value == f.show %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
+  <input type="hidden" name="snapshot" value="{{ info.snapshot_id }}">
+  <button type="submit">Apply</button>
+</form>

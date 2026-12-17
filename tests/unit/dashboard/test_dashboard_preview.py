@@ -52,7 +52,7 @@ def test_an_existing_out_directory_is_refused(published, tmp_path):
 def test_without_the_development_flag_a_same_owner_snapshot_is_refused(published, tmp_path):
     *_, root, _ = published
     code = preview.main(["--snapshot-root", str(root), "--out", str(tmp_path / "o")])
-    assert code == ERRORS["snapshot_writable"]
+    assert code == ERRORS["snapshot_publisher_untrusted"]
 
 
 def test_the_preview_refuses_root(monkeypatch, tmp_path):
