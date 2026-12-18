@@ -2,7 +2,7 @@
 
 These are the known limits of the U13 P-1 correction to `scripts/service-account/compose_gate.py` and `scripts/service-account/image_common.py`, on top of the [Compose wrapper](feat-b7-compose-gate.md) (B7 U13c). The plan's [Compose (F6) amendment](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md#compose-f6) records the decision.
 
-**Status: development-tested offline only, with a stubbed Docker and Compose.** Revision 2 (2026-12-11) adds the debris/anomaly distinction in recovery and judges an event answer's completeness by the bytes Docker wrote; the owner's decisions of 2026-12-11 are recorded below. Nothing here is installed or promoted. No real daemon or Compose plugin has run this version. A real-daemon validation on a dedicated scratch rootless daemon needs its own authorization (section "Real-daemon validation" below). After that come kit v22, the integrated gate, U3 and the promotion gates.
+**Status: accepted on the developer's host and merged (#40, `main` `1207acb`, 2026-12-18); not installed or promoted.** It has run against real rootless Docker daemons and the real Compose plugin ([results](#real-daemon-results-2026-12-18)), never under the service account. Revision 2 (2026-12-11) adds the debris/anomaly distinction in recovery and judges an event answer's completeness by the bytes Docker wrote; the owner's decisions of 2026-12-11 are recorded below. U3 and the promotion gates remain.
 
 ## Why
 
@@ -79,7 +79,7 @@ Owner decisions of 2026-12-11, in principle and pending the validations assigned
    - Root's restore does not wait for daemon quiescence and does not contain.
    - The next wrapped start removes such a container in recovery (marker) or in containment, and U14 refuses every sandbox job while the proxy is not on the record's ID.
    - For a **failed** image (withdrawn because it failed a security requirement), it can run with its egress route until then. For a **superseded** image, the effect is only that an outdated proxy runs.
-   - **Superseded image: accepted in principle (2026-12-11). Failed image: not accepted.** The architecture cannot revoke immediately: a running container keeps its image, a request the daemon has accepted completes without any client, and nothing running consults the record. What can be bounded is containment. Proposed procedure for withdrawing a **failed** image (owner-operated, as the account unless marked root; **proposed, not accepted, not yet validated**):
+   - **Superseded image: accepted in principle (2026-12-11). Failed image: not accepted.** The architecture cannot revoke immediately: a running container keeps its image, a request the daemon has accepted completes without any client, and nothing running consults the record. What can be bounded is containment. Proposed procedure for withdrawing a **failed** image (owner-operated, as the account unless marked root; **proposed, not accepted, not yet validated**): **Superseded 2026-12-12 by the order under [results](#real-daemon-results-2026-12-18); do not use the steps below.**
      1. Stop the account's BrandSentinel service: no new job, no new sandbox stage.
      2. Wrapped `stop` of `sandbox` and `lab` (no lock, no record needed): the proxies stop now. An explicitly stopped container is not restarted by `unless-stopped` when the daemon starts.
      3. Confirm the account's daemon has live-restore off (`docker info --format '{{.LiveRestoreEnabled}}'` is `false`; with it on, stopping the daemon would leave containers running), then stop the account's rootless daemon and confirm its unit is inactive. Every container stops, and every request sent before it can no longer complete. This, not a quiet interval, is what establishes that no earlier request is outstanding. An orphaned Compose process loses its daemon and ends, releasing the lock (otherwise: the lock-timeout procedure).
@@ -122,18 +122,40 @@ Owner decisions of 2026-12-11, in principle and pending the validations assigned
 
 ## Test limits
 
+These describe the offline tests. The real-daemon results are [below](#real-daemon-results-2026-12-18).
+
 - The stub models the daemon and Compose. Late completions are injected at named points, and Compose's start phase is modelled on 5.8.1 or on v2's re-listing. Neither real Compose nor real daemon timing is exercised.
 - The offline Go check used stand-ins built with the bound Go release, not the real `docker` and `docker-compose` binaries. Inheritance through the real binaries is part of the real-daemon test.
 - `up --no-start` is assumed to create or recreate without starting and to return. This is the documented meaning of the flag; it is first checked in the real-daemon test.
 
-## Real-daemon validation (needs its own authorization)
+## Real-daemon results (2026-12-18)
 
-These run on a dedicated scratch rootless daemon of the developer account (the integrated kit's daemon recipe and teardown), with synthetic stand-in images and the root and anchor simulated on scratch paths; never on the service account, and not on the developer's everyday daemon. Each is a STOP if it does not hold:
+All on scratch rootless daemons of the developer's account (Docker 29.10.1, Compose 5.8.1), with the root side simulated on scratch paths. The wrapper and its shared module have not changed since the first of these runs.
+
+- **V1 to V6 (2026-12-12): passed.** V6 also showed that the withdrawal order proposed above was insufficient: a proxy started after the wrapped `stop` came back with the daemon, on the failed image. The order the owner accepted instead, for an owner-operated withdrawal with nothing else using the account's daemon:
+  1. stop the service;
+  2. G5r: root restores the prior ID in the record and `:local` (or removes the record if there is none);
+  3. wrapped `recover` of `lab` and `sandbox`;
+  4. remove every other container on the failed ID, by ID;
+  5. confirm live-restore is off, stop the account's daemon, confirm it has ended, and start it;
+  6. remove by ID any never-started container left on the failed ID, then wrapped `up`.
+
+  The test made late starts and creates by explicit calls; it did not exhaust real requests racing a daemon shutdown. The G8 rehearsal of the procedure is still to come.
+- **Integrated run (2026-12-17).** The wrapper phase passed. The kill trials ended as residuals, which the owner accepted:
+  - kill during `up` (15 trials): 8 clean; in 7, creates completed within 2 s of the kill and were never started;
+  - kill, then activation of another image (3 trials): one late create, removed and never started, so close to the kill that it barely exercised the race; two trials did not exercise it and are not counted as passes;
+  - competing activation and start: passed.
+- **SP3 (2026-12-18):** `docker or security` 630 passed, `lab` 73 passed, 0 skipped.
+- **Not exercised:** the service account, the G8 rollback start, and restart behaviour under the production daemon.
+
+## Real-daemon validation (the checks; run 2026-12-12)
+
+These ran on a dedicated scratch rootless daemon of the developer account (the integrated kit's daemon recipe and teardown), with synthetic stand-in images and the root and anchor simulated on scratch paths; never on the service account, and not on the developer's everyday daemon. Each is a STOP if it does not hold:
 1. **V1** a wrapped `up` (lab and sandbox): Compose `up --no-start` creates or recreates without starting and returns; the wrapper starts by 64-hex ID only; `lab-web`'s pinned reference resolves; a created container reports Docker's zero `StartedAt`; containment is clean. `start` and `restart` run no Compose;
 2. **V2** during a wrapped `up`, every live process of the wrapper's Docker and Compose tree holds the lock's open file description, not close-on-exec, and the plugin's process group is the CLI's;
 3. **V3** SIGKILL of the wrapper during `up`: the lock stays held while any Compose process lives and is free after the last ends; the marker remains;
 4. **V4** the next wrapped `start` settles and recovers before eligibility and starts only verified IDs; never-started debris is removed without force and the start continues; a container that had run is removed and the start stops (`recovery_anomaly`); `recover` passes and removes the marker;
 5. **V5** `docker events --since/--until` with fractional Unix times selects by sub-second time, returns promptly for a past `--until`, and exits 0;
-6. **V6** daemon restart and restart policy, through steps 2–7 of the failed-image procedure: explicitly stopped proxies stay stopped, a started and not stopped one returns on its creation-time image, a never-started one is not started; `recover` with no record removes all and names the anomaly; nothing on the withdrawn ID remains.
+6. **V6** (revised before the run to test the withdrawal order under results as well) daemon restart and restart policy, through steps 2–7 of the failed-image procedure: explicitly stopped proxies stay stopped, a started and not stopped one returns on its creation-time image, a never-started one is not started; `recover` with no record removes all and names the anomaly; nothing on the withdrawn ID remains.
 
 Late creates around the verify/start boundary, SP3 and the integrated kill trials belong to r9 (kit v22), and the G8 rollback cases to the G8 rehearsal.

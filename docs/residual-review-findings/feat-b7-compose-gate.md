@@ -10,7 +10,7 @@ These are the known limits of `scripts/service-account/compose_gate.py`, the thi
 
 The table below describes U13c as reviewed.
 
-**Status: development-tested offline only, with a stubbed Docker and Compose.** Nothing here is installed in production. No real daemon or Compose plugin has run the wrapper or the changed Compose files. Acceptance is U13's integrated real-daemon gate on its final head (including `docker or security` and the lab Compose path with zero skips), then U3 and the promotion gates.
+**Status: accepted on the developer's host and merged (#40, 2026-12-18); not installed in production.** The wrapper, as corrected by U13 P-1, and the Compose files have run on real rootless daemons ([results](fix-b7-u13-compose-lock-and-start.md#real-daemon-results-2026-12-18)). U3 and the promotion gates remain.
 
 ## What it does
 
@@ -88,4 +88,4 @@ On 2026-11-28, under CPython 3.12.14, offline:
 - failing first, the final test files against the U13b tree (`0d71c3a`, no wrapper and no shared module): 12 failed, 7 passed (properties U13b already had), 261 errors. A harness for the old `image_gate.py` API showed the three U13b corrections failing: a 0640 and a 0604 lock accepted, no report hash, a tag applied after SIGKILL, a tag cut short by SIGTERM (5 failed; 0620, already refused, passed);
 - final: `test_compose_gate.py` 112 passed; `test_image_gate.py` 168 passed; focused (wrapper, gate, filter, approval, selection, lab fixtures) 900 passed; the offline suite (`-m "not docker and not lab and not models"`) 3864 passed, 1 skipped (the existing tesseract skip), 119 deselected; `ruff check` clean; `tests/unit/test_docs.py` 221 passed; `mkdocs build --strict` clean.
 
-No real daemon or Compose ran. `docker or security` and the lab Compose path (SP3, zero skips) have not run on this code.
+No real daemon or Compose ran for this record of 2026-11-28. Both have since run on the final head (see the status above).

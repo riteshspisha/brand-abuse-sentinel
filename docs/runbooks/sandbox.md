@@ -236,7 +236,8 @@ image is missing; a skipped run is not a verification.
 Since B7 U13 (offline build inputs), `scripts/build-sandbox-image.sh` builds only from
 inputs that are verified before Docker runs; nothing is acquired during the build.
 Acquisition is a separate, earlier step, run once per input set and repeatable until
-complete. This is development-tested offline only: no image has been built this way yet.
+complete. Images have been built this way on the developer's host (2026-12-17 and
+2026-12-18), not yet from a release commit.
 
 | Input | Supplied as | Acquired by | Checked before the build |
 |---|---|---|---|
@@ -470,8 +471,8 @@ Sandbox image `brandsentinel-sandbox:local`, 3.97 GB.
   `filelock` 4.0.12 that `tldextract` needs from `uv.lock`; `virtualenv` declares
   `filelock<4`, and pip reports the conflict at build time. BrandSentinel never imports or
   runs `virtualenv` (a unit test checks the source), and the venv's own site-packages come
-  first on its path. The integrated gate must check (in the U13 integrated kit, not yet
-  run), inside the built image, the installed
+  first on its path. The integrated gate checks, inside the built image (passed 2026-12-17 and
+  2026-12-18), the installed
   `filelock` version and location, BrandSentinel's import paths, and `pip check`: exactly
   this one conflict is expected, and any other is a STOP. Removing
   `--system-site-packages` is post-B7 hardening (it changes the verifier's contract).

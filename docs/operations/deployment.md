@@ -39,7 +39,8 @@ public file in the repository. In outline:
    ([`image_gate.py`](../../scripts/service-account/image_gate.py); see the
    [service-account runbook](../runbooks/service-account.md), step 6). There is no
    temporary copy, and enough free space is required. This sequence is in the
-   repository and not yet installed or accepted on a real daemon: the installed M8
+   repository, accepted on a scratch daemon on the developer's host (2026-12-18) and not
+   yet installed or run under the service account: the installed M8
    loader still loads and tags before it verifies.
 5. **Validate under the account.** [`validate.sh`](../../scripts/service-account/validate.sh)
    checks the account properties, runs `sandbox check --strict` with no warnings, then runs

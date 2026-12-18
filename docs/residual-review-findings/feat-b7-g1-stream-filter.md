@@ -2,9 +2,9 @@
 
 These are the accepted limits of `scripts/service-account/stream_filter.py`, the first step of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("The G1 stream filter", KTD12, invariant I-IMG).
 
-**Status: development-tested offline only. Nothing calls the filter yet.**
-- `load-image.sh` now stages only through the filter (B7 U13b, offline-tested and not installed; see [its residual findings](feat-b7-image-gate.md)). The installed M8 loader still runs `docker load` directly.
-- The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version has not been run against a real daemon. The filter's acceptance condition needs U13's integrated real-daemon acceptance test on U13's final head and U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
+**Status: accepted on the developer's host and merged (#40, 2026-12-18); a proposed control until U3's dry run on the release stream.**
+- `load-image.sh` now stages only through the filter (B7 U13b, not installed; see [its residual findings](feat-b7-image-gate.md)). The installed M8 loader still runs `docker load` directly.
+- The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version passed U13's real-daemon acceptance test on a scratch daemon on 2026-12-17: 114 of 114 cases as expected. The acceptance condition also needs U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
 - Approval records, activation (G5), the image lock and rollback are U13b's; Compose is U13c's.
 
 ## What the filter does
@@ -94,7 +94,7 @@ A full-depth review (correctness, security, adversarial, reliability, testing, m
   - name bytes after the terminator refused;
   - exact-case JSON keys, with duplicates refused.
 
-  Only the real-daemon test can show the daemon names nothing for each refusal class.
+  The real-daemon test showed the daemon names nothing for each refusal class it covers (2026-12-17); it cannot cover input nobody foresaw.
 - **Content the filter does not inspect.** Layers are checked by path, size, gzip magic and digest only. Their contents are never decompressed, and `diff_ids` are not verified against them. DV8 found no name route in layer content.
 - **Configuration labels.** Labels with a name-annotation key are refused as defence in depth. DV8 did not probe labels as a name route.
 - **A killed load can leave unnamed content blobs.** Their presence or absence is not a signal (U15 constraint 3).
