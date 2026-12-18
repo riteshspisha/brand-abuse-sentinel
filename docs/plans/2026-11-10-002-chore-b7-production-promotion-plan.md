@@ -674,8 +674,25 @@ A pre-start tag check followed by `compose up` is a time-of-check/time-of-use ra
 - **The account controls its own daemon.** A manual `docker load`, `docker tag`, `docker run` or `docker compose` outside the kit bypasses these controls, including an exported or env-file variable that names a stale ID. They are accident controls, as `AGENTS.md` §3 describes; file permissions are the boundary between accounts. Such starts are only contained, by U14's proxy check, the identity checks and the event log.
 - **Pre-B3 trees until G10** (F5'): procedural, as above.
 - **No mid-run revocation.** A `run` keeps the ID it resolved and approved at start; withdrawing an approval means stopping the run.
+  - *U13 P-1 open question (owner):* whether this also covers a wrapped start that was requested before a withdrawal and completed by the daemon after it (see the amendment above). Not accepted yet.
 - **Provenance and self-attestation.** The expected ID must be copied from sealed records. The G5a report is produced by the account; only the owner's approval binds it.
 - **Parser differential.** The filter's view of the tar stream (Python) and the daemon's (Go) could differ on crafted input. The structural refusals above narrow this, and U13 tests the known divergence points.
+
+**Amendment U13 P-1 (2026-12-09; development-tested offline only, not accepted).** U13's integrated gate stopped in its kill trial. A follow-up diagnostic, inconclusive about its own question and deriving no amendment, established two facts. The image lock was free while the Compose plugin still ran after a killed wrapper. The daemon completes requests up to about 0.8 s after they were sent. A third fact comes from Compose 5.8.1's source: its own `start` and `restart` start every container of the project listed at that moment. So a create from a killed operation landing after the `start` precheck would have been started by the next wrapped start, on a once-approved, possibly withdrawn image. The owner authorized a product correction ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)):
+- **The lock spans every child (PF-1).** On enforced starts and `recover`, Compose and every Docker CLI call inherit the lock's descriptor, so the lock is free only when the last of them has ended. This covers processes, not the daemon's work.
+- **Only the wrapper starts, by verified container ID.**
+  - `up` runs Compose as `up --no-start`.
+  - `start` and `restart` no longer run Compose.
+  - The wrapper checks every sandbox-image container against the record's ID, and the lab's `lab-web` against its pinned image, then starts exactly the checked container IDs.
+  - A container's image never changes, so a late create is never started by a wrapped operation, whenever it lands. **This replaces the pre-start check as the prevention for `start` and `restart`.** Containment after the start stays.
+- **Recovery after an abnormal end (PF-2′).**
+  - A marker beside the lock is written before the first change and removed only on a clean end.
+  - The next enforced start, or `recover`, first settles: no event of the stack for a provisional 2 s, with a bounded, fail-closed timeout. It then contains against the current record, under the lock and before any check.
+  - Settling is a clean-up heuristic; no security property depends on it.
+  - **Debris versus anomaly (revision 2, 2026-12-11):** with a marker present, recovery removes a never-started wrong-image container without force and the start continues; a wrong-image container that had run is removed and the start stops (`recovery_anomaly`); every later start refuses (`review_pending`) until an operator runs `recover`. Without a marker, `start`/`restart` still refuse. Nothing on a non-record image is started either way.
+- **Owner decisions (2026-12-11, in principle, pending the validations assigned on the residual page):** accepted: no instantaneous revocation for an ordinary approved-to-approved transition; settling as a heuristic with the bounded event history disclosed; an orphaned lock holder and temporary-name containers as availability limits; the accident-control boundary; automatic recovery of debris. Not accepted: continued execution of an image withdrawn because it failed (a bounded withdrawal procedure is proposed there). Conditional: the G8 rollback start outside the wrapper (a procedural correction is proposed there: the rollback's own start through the wrapper, before the code exchange; M8's later unwrapped Compose is unchanged); the tmpfs marker and daemon-restart behaviour.
+- **Order:** P-1 real-daemon validation on a scratch daemon, then kit v22 bound to the validated P-1 commit, then r9 (including SP3 on that commit), then U13 acceptance and the pull request whose head is that commit. Nothing merges before r9 and SP3 pass on it.
+- **Kit v22 must bind the validated candidate** and model the new start sequence (`up --no-start`, starts by ID, `recover`, `recovery_anomaly`).
 
 ### Activation sequence (option C; directional)
 

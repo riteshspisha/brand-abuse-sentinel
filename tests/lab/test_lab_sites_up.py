@@ -42,8 +42,8 @@ FETCHER_UA = "BrandSentinel/0.1 (brand-protection research)"
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "lab.compose.yaml", "up", "-d")
-    compose(d, "compose.yaml", "--profile", "sandbox", "up", "-d")
+    compose(d, "lab", "up")
+    compose(d, "sandbox", "up")
     for name in ("bs-lab-web", "bs-lab-proxy", "bs-lab-sandbox-proxy", "bs-egress-proxy"):
         wait_running(d, name)
     return d

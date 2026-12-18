@@ -102,7 +102,29 @@ Each job is a fresh container, created with:
 #### Image identity
 
 Implemented in the repository for B7 U14 (KTD12, option C); **not released or
-promoted**. Compose still creates the proxies by tag until U13.
+promoted**. Compose starts the proxies through the wrapper
+(`scripts/service-account/compose_gate.py`, B7 U13c, in the repository and not promoted),
+by the approved and activated ID; the Compose files cannot start them without it. Since
+U13 P-1 (development-tested offline only):
+- Compose only creates. The wrapper starts exactly the container IDs it has checked
+  (proxies against the record, the lab's `lab-web` against its pinned image), so a
+  create that a killed earlier operation's daemon work completes late is never started
+  by a wrapped start.
+- On enforced starts and `recover`, the image lock is held by every process the wrapper
+  starts until the last one ends (development starts and `stop`, `down`, `ps` and `logs`
+  take no lock).
+- After an abnormal end, the next start first waits for the stack to go quiet, then
+  removes containers that are not on the record's ID. If one of them had ever run, the
+  start stops, and every later start refuses until an operator runs `recover`
+  (`recovery_anomaly`, `review_pending`); never-started debris does not stop it.
+
+The lock cannot cover work the daemon has already accepted. A start requested before an
+approval is withdrawn can still complete after the withdrawal. Whether that counts
+under "no mid-run revocation" is an open owner decision. This is an accident control
+within the account: a hand-set variable, `docker tag`, `docker run` or `docker start`
+bypasses it, and its post-start check is detection, not prevention
+([residual findings](../residual-review-findings/feat-b7-compose-gate.md),
+[U13 P-1](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
 
 - **One resolution per run.** The runtime preflight (`prepare_runtime`) resolves
   `sandbox.image` to its full ID once. The runner it returns creates every container by
@@ -115,7 +137,9 @@ promoted**. Compose still creates the proxies by tag until U13.
   production class. Lab mode follows the same rule.
 - **When enforcing**, the root-owned approval record (`/etc/brandsentinel/image-approval.yaml`,
   read by `store/approval.py`) must exist, be safe and well formed, and name the
-  resolved ID. The network check also requires the configured proxy container
+  resolved ID; `brandsentinel-sandbox:local`, the reference that activation moves, must
+  name it too (complete eligibility, B7 amendment A7, 2026-11-28), so a configuration whose
+  `sandbox.image` is the approved ID itself does not stand in for the activation. The network check also requires the configured proxy container
   (`sandbox.proxy_container`; `bs-lab-sandbox-proxy` in the lab configuration) to run that
   ID, read from the container itself.
 - **Failures are named and fail closed:** `image_selection` (a refused selection),
@@ -188,7 +212,9 @@ marker. Every refusal exits 2 with
   install prefix, names the account, the store path, the approved configuration and the
   install prefix. It is believed only if every directory from `/` down and the file
   itself are root-owned and not writable by others, the file is a single regular file
-  of at most 64 KiB, and it ends with `complete: true`. Otherwise every store command on
+  of at most 64 KiB, and it ends with `complete: true`. Its keys appear once each, in
+  order (a repeated or YAML merge key is refused), and the account is a plain account
+  name (no newline or whitespace). Otherwise every store command on
   the host refuses (`anchor_unsafe`). Installed code on a host with no anchor refuses
   every store command (`anchor_missing`); a checkout falls back to the marker.
 - **Classification.** A data directory at, under or above the anchor's store path is

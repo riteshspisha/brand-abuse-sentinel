@@ -144,3 +144,9 @@ nav:
           - B7 image selection rule: residual-review-findings/feat-b7-image-selection-rule.md
           - B7 runtime image identity: residual-review-findings/feat-b7-image-runtime-enforcement.md
           - B7 lab-mode refusal before DNS: residual-review-findings/fix-b7-lab-mode-dns-before-policy.md
+          - B7 G1 stream filter: residual-review-findings/feat-b7-g1-stream-filter.md
+          - B7 U13b image staging and activation: residual-review-findings/feat-b7-image-gate.md
+          - B7 U13c Compose wrapper: residual-review-findings/feat-b7-compose-gate.md
+          - B7 U13 Compose lock, start and recovery: residual-review-findings/fix-b7-u13-compose-lock-and-start.md
+          - B7 U13 Ubuntu snapshot copy: residual-review-findings/fix-b7-ubuntu-snapshot-copy.md
+          - B7 U13 offline build inputs: residual-review-findings/feat-b7-offline-build-inputs.md

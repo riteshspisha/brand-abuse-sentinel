@@ -72,7 +72,7 @@ These are the accepted limits of `scripts/service-account/image_manifest.py`, af
 
 ## Operational limits
 
-- **Loading is not transactional.** `load-image.sh` loads and tags the image before the check. A failed check leaves the image loaded under the stream's tags, and the script warns if `:local` names it. Sandbox preflight checks only that the tag exists. This is a promotion blocker until U3/U4 settle the loading strategy with plan G1/G5.
+- **Loading is not transactional** in the installed M8 loader: it loads and tags the image before the check, and a failed check leaves the image loaded under the stream's tags. Superseded in the repository (B7 U13b, not installed): `load-image.sh` now stages tag-free through the G1 filter, and the load profile runs separately by ID before approval and activation ([U13b residual findings](feat-b7-image-gate.md)).
 - **Container cleanup is best effort.** After a timeout, Ctrl-C, SIGTERM or SIGHUP, the measurement container is removed with `docker rm -f`.
   - After a timeout, a failed removal is named in the INCOMPLETE report.
   - After a signal, the run ends with 128 plus the signal number and prints no report; a failed removal is named on stderr only.
@@ -81,7 +81,7 @@ These are the accepted limits of `scripts/service-account/image_manifest.py`, af
     - a second signal during the cleanup;
     - a client killed before the daemon created the container (the removal then finds nothing).
   - The container has no `--log-driver none`, so the daemon's log keeps its output (the inventory) until `--rm` removes it.
-- **`docker load` accepts every tag in the stream.** `load-image.sh` refuses a stream that loaded any image other than the expected one, or one it cannot inspect.
+- **`docker load` accepts every tag in the stream.** The installed M8 loader refuses a stream that loaded any image other than the expected one, or one it cannot inspect. In the repository, the G1 filter refuses any name-bearing stream before `docker load` receives it (B7 U13a/U13b).
 - **Exit codes:** exit 2 means a usage error (no JSON), an incomplete inspection, or a report that could not be written (including a closed or full stdout). All of these fail closed.
 - **Root-only skips:** two tests skip when run as root, because unreadable files cannot be simulated for root. Run the suite unprivileged.
 

@@ -35,7 +35,7 @@ pytestmark = [pytest.mark.lab, pytest.mark.docker]
 @pytest.fixture(scope="module")
 def demo(tmp_path_factory):
     d = runtime_or_skip()
-    compose(d, "lab.compose.yaml", "up", "-d")
+    compose(d, "lab", "up")
     for name in ("bs-lab-web", "bs-lab-proxy"):
         wait_running(d, name)
     config = load_config(REPO / "config" / "lab.yaml")

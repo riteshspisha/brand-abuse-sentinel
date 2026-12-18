@@ -36,7 +36,7 @@ MAX_ANCHOR_BYTES = 64 * 1024
 MAX_MARKER_BYTES = 4096
 
 _ANCHOR_KEYS = ("account", "store_path", "config_path", "install_prefix", "complete")
-_ACCOUNT = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")  # always fullmatch: `$` admits a "\n"
 _MARKER = {"brandsentinel_store": 1, "class": "production"}
 DATABASE_FILES = (
     "brandsentinel.db",
@@ -175,11 +175,39 @@ def _normal_absolute(value: object) -> Path | None:
     return Path(value)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a mapping with a repeated key or a merge key (`<<`), which
+    safe_load would otherwise resolve silently (the last value wins, K19 finding 1)."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "merge key", key_node.start_mark
+                    )
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    duplicate = key in seen
+                except TypeError:  # an unhashable key: never a valid anchor key
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "unhashable key", key_node.start_mark
+                    ) from None
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "duplicate key", key_node.start_mark
+                    )
+                seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _parse_anchor(data: bytes) -> Anchor:
     try:
         text = data.decode("utf-8")
-        loaded = yaml.safe_load(text)
-    except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as e:
+        loaded = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - a SafeLoader
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError, ValueError, TypeError,
+            OverflowError) as e:  # e.g. an impossible timestamp: never a raw error  # fmt: skip
         raise _unsafe() from e
     lines = [line for line in text.splitlines() if line.strip()]
     # The sentinel must be the last line, so a write cut short is refused.
@@ -190,7 +218,7 @@ def _parse_anchor(data: bytes) -> Anchor:
     if loaded["complete"] is not True:
         raise _unsafe()
     account = loaded["account"]
-    if not isinstance(account, str) or not _ACCOUNT.match(account):
+    if not isinstance(account, str) or not _ACCOUNT.fullmatch(account):
         raise _unsafe()
     paths = [_normal_absolute(loaded[k]) for k in ("store_path", "config_path", "install_prefix")]
     if any(p is None for p in paths):

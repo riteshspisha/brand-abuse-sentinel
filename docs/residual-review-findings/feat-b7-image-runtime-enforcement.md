@@ -36,13 +36,17 @@ change, on 2026-11-25, failed on a pre-existing lab-mode DNS lookup outside U14
 |---|---|---|
 | `image_selection` | `anchor_unsafe`, `anchor_missing`, `anchor_account_unknown`, `unclassifiable`, `selection_error (<type>)` | the selection was refused or raised |
 | `image_approval` | `approval_missing`, `approval_unsafe`, `approval_malformed`, `approval_error (<type>)` | enforcing, and the record is not usable |
-| `image_approved` | shortened resolved and approved IDs | enforcing, and the tag names another ID |
+| `image_approved` | shortened resolved and approved IDs | enforcing, and the tag names another ID; or (since 2026-11-28) `sandbox.image` is not `brandsentinel-sandbox:local` and `:local` does not name the approved ID ("not activated") |
 | `sandbox_image` | not found; not a full ID; not resolved | any mode |
 | `proxy_image` | the proxy's name | enforcing, and the proxy runs another image |
 
 - `status` and `sandbox check` print an `image:` line: enforced or not, the selection's
   reason and a 12-digit ID. Details carry stable check names only: no path, account,
   record content or exception text.
+
+## Complete eligibility (2026-11-28)
+
+U13c's review found that enforcing compared only the configured `sandbox.image` with the record. A configuration whose `sandbox.image` is the approved ID itself (storeless commands such as `sandbox check` accept another configuration as the account) passed between approval (G5b) and activation (G5c). Enforcing now also requires `brandsentinel-sandbox:local` to name the approved ID whenever `sandbox.image` is another reference (one extra `image inspect`; the runner still uses the one resolution of `sandbox.image`). Development hosts never consult it. Tests in `tests/security/test_preflight.py` (production and lab mode, after activation, no active reference, development), shown failing first. This changes `src/brandsentinel/sandbox/`: SP3 (zero skips) on U13's final head covers it.
 
 ## Residual limits
 
@@ -67,9 +71,9 @@ change, on 2026-11-25, failed on a pre-existing lab-mode DNS lookup outside U14
   the rest of `run` alive with sandbox stages disabled. The error text is not kept, so
   diagnosing one needs a reproduction.
 - **Root** is refused by the CLI and by the account checks, not by this step.
-- **Selection and reader limits carry over**, including the two open anchor-parser
-  findings (duplicate keys; a trailing newline in the account). They stay open for triage
-  before U3/U4 release acceptance.
+- **Selection and reader limits carry over.** The two anchor-parser findings (duplicate
+  keys; a trailing newline in the account) were fixed on 2026-11-28 (K19 findings 1 and 2;
+  [approval reader page](feat-b7-image-approval-reader.md#pre-existing-anchor-findings-fixed-2026-11-28)).
 
 ## Verification (development only, 2026-11-23)
 

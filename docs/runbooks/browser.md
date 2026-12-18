@@ -127,7 +127,8 @@ brandsentinel sandbox check                    # includes the network and its di
 brandsentinel sandbox selftest browser         # Chromium sandbox, unprivileged worker, no direct route
 brandsentinel cases list --label cloaking_suspected
 
-docker compose -f docker/lab.compose.yaml up -d   # lab: bs-lab-web, bs-lab-proxy, bs-lab-sandbox-proxy
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
+    --stack lab --config "$CFG" up      # lab: bs-lab-web, bs-lab-proxy, bs-lab-sandbox-proxy (sandbox runbook)
 brandsentinel -c config/lab.yaml sandbox check
 brandsentinel -c config/lab.yaml sandbox selftest browser
 uv run pytest -m lab tests/lab/test_browser_cases.py

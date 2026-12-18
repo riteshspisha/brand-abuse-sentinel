@@ -109,7 +109,7 @@ net:
   lab:
     enabled: false
     subnet: 172.31.250.0/24
-    hosts: {}
+    hosts: {}   # canonical hostname -> lab address; keys are lower case, with a dot, never an address literal
     registry_overlay: registry/lab-overlay.yaml   # merged into the registry only in lab mode
 
 # Hardened static fetcher: GET/HEAD only, no cookies, no proxy, pinned DNS,

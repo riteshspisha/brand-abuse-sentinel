@@ -193,14 +193,32 @@ Rollback: `sudo loginctl disable-linger brandsentinel && sudo userdel -r brandse
 
 ```sh
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock     # the rootless endpoint, for manual commands
-scripts/build-sandbox-image.sh                             # refuses a rootful endpoint
-docker compose -f docker/compose.yaml --profile sandbox up -d
+python3 -I scripts/ubuntu-snapshot-cache.py fetch "$CACHE"  # once: the verified Ubuntu snapshot copy
+python3 -I scripts/python-wheel-cache.py fetch "$WHEELS"    # once: the verified Python wheels
+UBUNTU_SNAPSHOT_CACHE="$CACHE" PYTHON_WHEEL_CACHE="$WHEELS" \
+    scripts/build-sandbox-image.sh                         # offline; refuses a rootful endpoint
+CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config, absolute data_dir
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
+    --stack sandbox --config "$CFG" up                     # the egress proxy, by image ID
 brandsentinel sandbox check                                # account, runtime, network + direct-egress probe
 brandsentinel sandbox sweep                                # manual orphan removal (also automatic at startup)
 
-docker compose -f docker/lab.compose.yaml up -d            # the lab (offline)
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" \
+    --stack lab --config "$CFG" up                         # the lab (offline)
 brandsentinel -c config/lab.yaml analyze --fetch donate-luminafoundation.test
 ```
+
+Since B7 U13c, `egress-proxy`, `lab-proxy` and `lab-sandbox-proxy` start only through
+the Compose wrapper (`scripts/service-account/compose_gate.py`): their image is the
+required variable `BS_SANDBOX_IMAGE`, so a plain `docker compose up` refuses to start
+them. The wrapper resolves the image to its ID (on a development host, the configured
+`sandbox.image`; under the service account, the approved and activated ID), passes only
+that ID, and checks afterwards that each proxy runs it. `stop`, `down`, `ps` and `logs`
+need no configuration: `... --stack lab stop`. Its other actions are `start`, `restart`,
+`recover` (enforced stacks only) and `up --force-recreate`; anything else is refused.
+Since B7 U13 P-1, `up` lets Compose only create (`up --no-start`), and `start` and
+`restart` do not run Compose: the wrapper checks the containers and starts exactly those
+by container ID ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
 
 Verification:
 
@@ -212,6 +230,194 @@ uv run pytest -m lab                       # needs the image; brings the lab up
 
 The Docker suites skip (and say why) when the rootless runtime or the sandbox
 image is missing; a skipped run is not a verification.
+
+## Build inputs
+
+Since B7 U13 (offline build inputs), `scripts/build-sandbox-image.sh` builds only from
+inputs that are verified before Docker runs; nothing is acquired during the build.
+Acquisition is a separate, earlier step, run once per input set and repeatable until
+complete. This is development-tested offline only: no image has been built this way yet.
+
+| Input | Supplied as | Acquired by | Checked before the build |
+|---|---|---|---|
+| Ubuntu packages | `UBUNTU_SNAPSHOT_CACHE` (required) | `scripts/ubuntu-snapshot-cache.py fetch` | [below](#ubuntu-package-snapshot) |
+| Python wheels, runtime and build backend | `PYTHON_WHEEL_CACHE` (required) | `scripts/python-wheel-cache.py fetch` | pinned hashes; completeness for the image, by uv offline |
+| Base image | already loaded with its pinned ID, or `BASE_IMAGE_ARCHIVE` | `docker pull <name:tag@digest>`, then `docker save <name:tag>` | `scripts/image-archive.py` before loading; the ID after |
+
+**Python wheels.** The pins are the requirements exported from `uv.lock` (as the build
+exports them) and `build-constraints.txt`. `python-wheel-cache.py fetch <dir>` takes each
+wheel URL from `uv.lock` when the lock lists the pinned hash; for the backend packages
+that `uv.lock` does not list, it asks PyPI's JSON simple API for that exact name and
+version and keeps only files whose sha256 is pinned (no resolution, no other version). It
+skips wheels that can never install on the image (another platform, interpreter or ABI),
+downloads over HTTPS only from `files.pythonhosted.org` with no redirect (with a file-size
+limit the kernel enforces), keeps a file only
+when its bytes have a pinned sha256, never fetches a held file again and never overwrites
+a differing one. A backend package whose index entry cannot be read, or holds no pinned file,
+is reported missing. `fetch-backend`, `verify-backend` and `stage-backend` do the same for
+`build-constraints.txt` alone (no runtime pin is read or requested, and a backend cache holds
+nothing else); `fetch` and `fetch-backend` print one record per requested file. Run one fetch at a time; after an interrupted fetch, remove its
+`.*.part` files before `verify`. The cache is flat: pinned wheels of other lock versions may stay; links,
+partial files, other files, and bytes whose hash is not pinned for their name and version
+are refused.
+
+`verify <dir>` and the build's `stage` decide completeness with uv itself, not with a
+resolver of our own: `uv pip install --dry-run --offline --no-index --no-cache
+--only-binary :all: --require-hashes --python-version 3.12 --python-platform
+x86_64-manylinux_2_39`, through `scripts/uv-clean.sh` with `--no-config`, against exactly
+the selected files. uv evaluates the markers for the image (a Windows-only requirement is
+not required), and refuses a set in which any required package has no compatible wheel:
+a hash-valid wheel for another platform, interpreter or ABI does not count. uv and pip trust
+the file name, so the name is checked twice. Bytes that `uv.lock` records must carry exactly
+the file name it records for them. A staged wheel's own `WHEEL` metadata must carry every tag
+its file name claims, with one exception: Playwright publishes one `py3-none-any` build per
+platform, renamed by file name only (its metadata still says `py3-none-any`). Such a file is
+accepted only when `uv.lock` records exactly this name for exactly these bytes and the name
+narrows only the platform. Any other mismatch refuses, and the backend scope makes no
+exception. The runtime
+requirements must resolve within the pins; the backend set must resolve to exactly the
+pins. No index, find-links, cache or uv/pip configuration from the environment takes part.
+`stage` copies exactly the selected files into `docker/dist/wheels`, checks the copy
+again, and prints the sha256 of the staged list, which the build records.
+
+The project wheel is then built with `uv build --no-index --find-links docker/dist/wheels`
+under `UV_OFFLINE=1` and an empty private cache: the same backend pins, constraints and
+hash enforcement as `install.sh` (whose build is unchanged), with only that source
+selection differing. In the image, pip runs with `--isolated`, `PIP_CONFIG_FILE=/dev/null`,
+`--no-index --find-links /tmp/dist/wheels --only-binary=:all: --require-hashes`.
+
+**Base image.** The Dockerfile has exactly one `FROM` (in any spelling), pinned by digest,
+and no `COPY`/`ADD --from` or `ONBUILD`. Before building,
+the script requires the containerd image store (where an image's ID is its index digest)
+and that `docker image inspect <name:tag@digest>` returns the pinned digest. If the image
+is not loaded and `BASE_IMAGE_ARCHIVE` is set, `image-archive.py load` opens the archive
+once (no link; no write permission), verifies that open file, and streams the same file
+to `docker load`; the reference is then checked again. Leave `BASE_IMAGE_ARCHIVE` unset
+only when the pinned base is already loaded. The archive must be `docker save
+<name:tag>` of the image pulled by digest (a save by digest records no name). The verifier
+accepts only the layout the engine writes: `oci-layout`, `index.json`, `manifest.json` and
+`blobs/sha256/<hex>` files, each once, within count and size caps (extended tar headers
+included), followed only by the end-of-archive marker and at most one record of zero
+padding (no appended or concatenated data); every blob hashing to
+its name and every descriptor's size matching; `index.json` naming exactly the pinned
+digest under the reference's full name; exactly one linux/amd64 image manifest in the
+pinned index (no variant, not an attestation), with accepted media types, its config
+saying linux/amd64 with one diff ID per layer, and all its blobs present; any saved
+attestation complete; no blob the pinned index does not reach; and `manifest.json`
+naming that config, those layers and that name only. It shares nothing with the service
+account's stream filter, which governs production image loads.
+
+The chain from the pin to what is built: the Dockerfile pin → the archive's index digest
+and content (verified) → the loaded image's ID (equal to the pin) → the builder's first
+step, whose log line ` ---> <id>` must be the pin's first 12 hex digits.
+
+**Network.** What prevents access, and what only observes it:
+
+| Path | Prevention | Observation |
+|---|---|---|
+| uv, wheel completeness and project wheel | `--offline`/`UV_OFFLINE=1`, `--no-index`, explicit `--find-links`, `--no-config`, no or an empty private cache: uv has no source to contact | a missing wheel fails the build |
+| `RUN` steps | `docker build --network none`: no network interface but loopback | none needed |
+| The daemon's registry access | the base is present with its pinned ID before the build, so the legacy builder has nothing to pull; nothing is ever pulled by the script | the daemon's `pull` events during the build must be none (refused if they cannot be read); the log must show no pull or download lines |
+
+The build is tagged with a temporary name; `$TAG` moves to it only after every check above
+passed, so a refused build never replaces the tagged image. The daemon replays only its
+recent events (a bounded buffer), so on a busy daemon the event check alone is not
+conclusive ([residual findings](../residual-review-findings/feat-b7-offline-build-inputs.md)).
+The daemon's own network is not removed: a daemon that pulled despite a present image
+would be detected through its events, not prevented. Kernel-level isolation of uv (a
+network namespace) or of a scratch daemon is not part of this script.
+
+**Integrity at rest.** Inputs are published read-only and checked again whenever they are
+used. `load` refuses an archive whose identity (device, inode, size, change and
+modification times) differs after verification or after the load. That refuses a
+substituted path, and detects an in-place write, which always changes the change time. A
+write during the load is detected only afterwards: the build stops, but the engine may
+already hold what it read, and is then trusted to have checked each blob's digest on import
+(not shown by this repository). The threat model is accidents and path confusion, not the
+account that owns the inputs, which can always rewrite its own files.
+
+## Ubuntu package snapshot
+
+The image's Ubuntu packages (`tesseract-ocr`, `tesseract-ocr-eng`, `python3-venv` and
+their dependencies) come only from one dated snapshot of the Ubuntu archive
+(`ARG UBUNTU_SNAPSHOT` in `docker/Dockerfile.sandbox`; B7 K19 finding 3, option C), read
+from a **verified local copy** of exactly the files the build needs (B7 U13, 2026-12-04:
+the snapshot service failed builds with HTTP 5xx). The build never fetches Ubuntu packages
+from a network.
+
+`docker/ubuntu-snapshot.lock` names those files in `sha256sum` format: each suite's signed
+`InRelease`, the `main` and `universe` amd64 `Packages.gz` of `noble`, `noble-updates` and
+`noble-security`, and the `.deb` files of the package closure (20 files, about 39 MB). The
+Dockerfile pins the lock by its sha256. The operator keeps the files in a cache directory
+outside Git and passes it to the build:
+
+1. `python3 -I scripts/ubuntu-snapshot-cache.py fetch <cache dir>` acquires what is
+   missing, one bounded HTTPS attempt per source per file. A file is kept only when its
+   bytes have the locked sha256; a held file is never fetched again, and a differing one is
+   never overwritten. An `InRelease` comes only from the snapshot; a `Packages.gz` from the
+   snapshot, then `archive.ubuntu.com` by hash; a `.deb` from the snapshot, then
+   `archive.ubuntu.com` or `security.ubuntu.com` at the same pool path. The source does
+   not matter because only the locked bytes are accepted. Run it again until it reports
+   `missing: 0`.
+2. `python3 -I scripts/ubuntu-snapshot-cache.py verify <cache dir> --keyring <keyring>`
+   checks the cache offline: exactly the locked files, no link, extra or partial file, and
+   the chain from each `InRelease` (a good signature by the Ubuntu Archive Automatic Signing
+   Key (2018), fingerprint `F6EC B376 2474 EDA9 D21B 7022 8719 20D1 991B C93C`) to each
+   index and package. Without `--keyring`, everything but the signature is checked.
+3. `UBUNTU_SNAPSHOT_CACHE=<cache dir> scripts/build-sandbox-image.sh` stages the copy into
+   the build context (`docker/dist/apt-snapshot`, removed when the script exits), refusing before
+   Docker runs if the cache is not exactly the lock or the chain does not hold.
+
+Inside the build, the APT step:
+
+- refuses a copy that is not exactly the pinned lock: a missing, changed, extra or
+  non-regular file;
+- refuses a base APT configuration that relaxes verification or sets a proxy;
+- removes the base image's own sources and writes a single deb822 source,
+  `file:/tmp/dist/apt-snapshot/ubuntu/<ID>/`, suites `noble noble-updates noble-security`,
+  components `main universe`, signed by `/usr/share/keyrings/ubuntu-archive-keyring.gpg`.
+  Signature and hash checks are APT's defaults: nothing is marked trusted, no check is
+  relaxed, and no network repository remains to fall back to;
+- refuses any update error (`--error-on=any`), so a suite cannot drop out silently;
+- refuses any index set other than exactly this snapshot's three suites (APT names its index
+  files after the configured URI);
+- refuses an index dated after the snapshot, or (updates, security) more than 7 days before
+  it. Ubuntu's Release files carry no `Valid-Until`, so APT alone would accept a replayed
+  older signed index; the date check is what refuses one;
+- refuses a package URI (from `apt-get install --print-uris`) outside the copy, then
+  installs, and removes the lists and the copy.
+
+The copy arrives with `COPY dist/`, before the `ARG`, so the APT step still directly follows
+the `ARG` in the image history. Its files stay in that layer (about 39 MB, beside the wheel)
+but not in the image's filesystem: the legacy builder has no build-time mount.
+
+What the copy adds: the build no longer depends on the snapshot service being up, and a
+partial acquisition is kept. What it does not change: the trust root (the base image's
+Ubuntu archive keyring), the pinned snapshot and package versions, and the checks above.
+
+What this gives: the same base image and snapshot ID select the same package versions.
+What it does not: bit-for-bit reproducibility (layer timestamps, the base image's own
+contents), or any security fix published after the snapshot time.
+
+**Refresh and vulnerability review.** The snapshot is an input like the base image
+digest:
+- review the installed packages against Ubuntu Security Notices for noble at least once a
+  month, and whenever a notice names one of them or their dependencies;
+- to refresh, set `UBUNTU_SNAPSHOT` to a recent full timestamp (UTC,
+  `YYYYMMDDTHHMMSSZ`, after the fixes needed, and not before the base image's `created`
+  time, or the base's own package versions may be unavailable), in its own reviewed commit,
+  with a new lock: download that snapshot's three `InRelease` files and its six indexes
+  (by hash, as each `InRelease` lists them) over HTTPS into a new cache by hand (`fetch`
+  needs the lock), resolve the closure offline (`apt-get install --print-uris` for the
+  image's packages in a container of the pinned base with no network, its only source the
+  new cache as a `file:` source signed by the archive keyring), run
+  `scripts/ubuntu-snapshot-cache.py derive <cache> <name=version>...` with it, write the result
+  to `docker/ubuntu-snapshot.lock`, pin its sha256 in the Dockerfile (`LOCK_SHA256`), then
+  `fetch` and `verify --keyring`;
+- a new snapshot is a material change to the archive-producing environment: build,
+  recharacterize the archive and record the installed package list, then re-run the
+  checks that depend on the image (U10's verifier, SP3, the filter's representative load)
+  before the new image is relied on.
 
 ## Verification record (2026-10-09, development host)
 
@@ -256,6 +462,19 @@ Sandbox image `brandsentinel-sandbox:local`, 3.97 GB.
 
 ## Residual risks
 
+- **A known dependency conflict in the image (B7 K19 finding 4, retained for B7).** The
+  Playwright base image installs `virtualenv` 21.7.8 into the system site-packages
+  (`/usr/local/lib/python3.12/dist-packages`) to build its own `/ms-playwright-agent`
+  environment. The image's venv is created with `--system-site-packages` (a contract the
+  U10 verifier models), so it sees that package, while it installs the hash-pinned
+  `filelock` 4.0.12 that `tldextract` needs from `uv.lock`; `virtualenv` declares
+  `filelock<4`, and pip reports the conflict at build time. BrandSentinel never imports or
+  runs `virtualenv` (a unit test checks the source), and the venv's own site-packages come
+  first on its path. The integrated gate must check (in the U13 integrated kit, not yet
+  run), inside the built image, the installed
+  `filelock` version and location, BrandSentinel's import paths, and `pip check`: exactly
+  this one conflict is expected, and any other is a STOP. Removing
+  `--system-site-packages` is post-B7 hardening (it changes the verifier's contract).
 - The orchestrator parses untrusted HTML with a C-backed parser outside the
   sandbox (accepted in the plan; moving parsing into the sandbox is deferred).
 - Containers share the host kernel; rootless mode limits the blast radius of an

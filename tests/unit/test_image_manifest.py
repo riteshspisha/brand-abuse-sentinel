@@ -444,13 +444,6 @@ def test_incomplete_invocations_are_refused(argv):
     assert exit_.value.code == 2
 
 
-def test_load_image_uses_the_load_profile():
-    text = (REPO / "scripts" / "service-account" / "load-image.sh").read_text()
-    call = text[text.index('-I -B "$VERIFIER"') :]
-    assert "--profile load" in call and '--installed "$PREFIX"' in call
-    assert '--image "$EXPECTED" --expect-id "$EXPECTED"' in call
-
-
 def _incomplete(code: int, report: dict, words: str) -> None:
     assert (code, report["verdict"]) == (2, "INCOMPLETE")
     assert words in report["incomplete"][0]
@@ -1325,121 +1318,8 @@ def test_image_controlled_text_is_bounded_and_escaped(world, capsys, monkeypatch
     assert all(len(v["path"]) < 330 and "\x1b" not in v["path"] for v in report_.violations)
 
 
-# load-image.sh ------------------------------------------------------------------------
-
-STUB_DOCKER = r"""#!/bin/sh
-echo "$*" >> "$STUB_LOG"
-shift 2  # --host <sock>
-case "$1" in
-  info) echo "$STUB_ROOT" ;;
-  load) cat >/dev/null; printf '%b' "$STUB_LOAD_OUT"; exit "${STUB_LOAD_RC:-0}" ;;
-  image) [ "${STUB_INSPECT_RC:-0}" -eq 0 ] || exit "$STUB_INSPECT_RC"
-         eval "echo \$STUB_ID_$(echo "$5" | tr -c 'a-zA-Z0-9\n' _)" ;;
-esac
-"""
-STUB_PYTHON = r"""#!/bin/sh
-echo "python $*" >> "$STUB_LOG"
-for arg in "$@"; do printf '%s\0' "$arg"; done > "$STUB_ARGV"
-exit "$STUB_RC"
-"""
-
-
-def _load_image(tmp: Path, expected: str, rc: int = 0, loaded_id: str | None = None,
-                local_id: str = "", load_out: str | None = None, load_rc: int = 0,
-                inspect_rc: int = 0, drop_verifier: bool = False,
-                ) -> tuple[subprocess.CompletedProcess, list[str]]:  # fmt: skip
-    prefix = tmp / "prefix"
-    (prefix / "venv" / "bin").mkdir(parents=True)
-    (prefix / "src" / "scripts" / "service-account").mkdir(parents=True, exist_ok=True)
-    if not drop_verifier:
-        (prefix / "src" / "scripts" / "service-account" / "image_manifest.py").write_text("")
-    python = prefix / "venv" / "bin" / "python"
-    python.write_text(STUB_PYTHON)
-    python.chmod(0o755)
-    bindir = tmp / "bin"
-    bindir.mkdir()
-    (bindir / "docker").write_text(STUB_DOCKER)
-    (bindir / "docker").chmod(0o755)
-    log = tmp / "log"
-    log.write_text("")
-    ref = "brandsentinel-sandbox:b7"
-
-    def key(r: str) -> str:
-        return "STUB_ID_" + "".join(c if c.isalnum() else "_" for c in r)
-
-    env = {
-        "PATH": f"{bindir}:/usr/bin:/bin", "PREFIX": str(prefix), "MIN_FREE_GIB": "0",
-        "XDG_RUNTIME_DIR": str(tmp), "STUB_LOG": str(log), "STUB_ROOT": str(tmp),
-        "STUB_RC": str(rc), key(ref): loaded_id or expected,
-        "STUB_LOAD_OUT": f"Loaded image: {ref}\\n" if load_out is None else load_out,
-        "STUB_LOAD_RC": str(load_rc), "STUB_INSPECT_RC": str(inspect_rc),
-        "STUB_ARGV": str(tmp / "argv"),
-        key("brandsentinel-sandbox:local"): local_id,
-    }  # fmt: skip
-    done = subprocess.run(  # noqa: S603 - fixed argv, test-built stubs
-        ["/bin/sh", str(REPO / "scripts" / "service-account" / "load-image.sh"), expected],
-        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
-    )  # fmt: skip
-    return done, log.read_text().splitlines()
-
-
-@pytest.mark.parametrize(
-    "expected",
-    ["brandsentinel-sandbox:local", "sha256:" + "ab" * 31, "sha256:" + "ab" * 33,
-     "sha256:" + "AB" * 32, "sha256:" + "ab" * 32 + "\nsha256:x", "x" + IMAGE_ID,
-     IMAGE_ID + " ", "sha256:" + "ab" * 31 + "zz"],
-    ids=["tag", "short", "long", "upper", "multi-line", "prefixed", "trailing", "non-hex"],
-)  # fmt: skip
-def test_load_image_refuses_a_malformed_id_before_loading(expected, tmp_path):
-    done, log = _load_image(tmp_path, expected)
-    assert done.returncode == 1 and "sha256:<64 hex digits>" in done.stderr
-    assert not any(" load" in line for line in log)
-
-
-@pytest.mark.parametrize(
-    ("load_out", "load_rc", "message"),
-    [
-        ("Loaded image ID: sha256:" + "cd" * 32 + "\\n", 0, "now names an unverified image"),
-        ("Loaded image: brandsentinel-sandbox:b7\\nLoaded image: other:tag\\n", 0,
-         "other:tag now names an unverified image"),
-        ("", 0, "reported no loaded image"),
-        ("partial\\n", 1, "docker load failed"),
-    ],
-    ids=["id-line-other-image", "second-ref-unknown", "nothing-loaded", "load-fails"],
-)  # fmt: skip
-def test_load_image_refuses_a_stream_it_cannot_tie_to_the_expected_image(
-    load_out, load_rc, message, tmp_path
-):
-    done, log = _load_image(tmp_path, IMAGE_ID, load_out=load_out, load_rc=load_rc)
-    assert done.returncode == 1 and message in done.stderr, done.stderr
-    assert not any(line.startswith("python") for line in log)
-
-
-def test_load_image_does_not_warn_when_local_names_another_image(tmp_path):
-    done, _ = _load_image(tmp_path, IMAGE_ID, rc=1, local_id="sha256:" + "cd" * 32)
-    assert done.returncode == 1 and "WARNING" not in done.stderr
-
-
-def test_load_image_refuses_a_stream_that_loaded_another_image(tmp_path):
-    done, log = _load_image(tmp_path, IMAGE_ID, loaded_id="sha256:" + "cd" * 32)
-    assert done.returncode == 1 and "now names an unverified image" in done.stderr
-    assert not any(line.startswith("python") for line in log)
-
-
-def test_load_image_runs_the_verifier_isolated_and_by_id(tmp_path):
-    done, log = _load_image(tmp_path, IMAGE_ID)
-    assert done.returncode == 0, done.stderr
-    (call,) = [line for line in log if line.startswith("python")]
-    assert call.startswith("python -I -B ")
-    assert f"--image {IMAGE_ID} --expect-id {IMAGE_ID}" in call
-
-
-@pytest.mark.parametrize("rc", [1, 2])
-def test_load_image_propagates_a_failed_check_and_warns_about_local(rc, tmp_path):
-    done, _ = _load_image(tmp_path, IMAGE_ID, rc=rc, local_id=IMAGE_ID)
-    assert done.returncode == rc
-    assert "brandsentinel-sandbox:local now names this unverified image" in done.stderr
-    assert f"exited {rc}; the image stays loaded" in done.stderr
+# load-image.sh now stages through the G1 filter and runs no verifier (B7 U13b); its
+# tests, and the load-profile call of G5a, are in tests/unit/test_image_gate.py.
 
 
 # Round-3 review remediation ------------------------------------------------------------
@@ -2055,28 +1935,6 @@ def test_a_report_that_cannot_be_written_is_never_a_pass(world, capsys, monkeypa
     assert im.main(argv) == 2
 
 
-# load-image.sh: inspection failure and argument forwarding ---------------------------
-
-
-def test_load_image_refuses_when_inspection_fails(tmp_path):
-    done, log = _load_image(tmp_path, IMAGE_ID, inspect_rc=1)
-    assert done.returncode == 1 and "cannot inspect brandsentinel-sandbox:b7" in done.stderr
-    assert not any(line.startswith("python") for line in log)
-
-
-def test_load_image_forwards_exactly_the_verified_arguments(tmp_path):
-    done, _ = _load_image(tmp_path, IMAGE_ID)
-    assert done.returncode == 0, done.stderr
-    argv = (tmp_path / "argv").read_bytes().split(b"\0")[:-1]
-    argv = [a.decode() for a in argv]
-    prefix = tmp_path / "prefix"
-    assert argv[:3] == ["-I", "-B", str(prefix / "src/scripts/service-account/image_manifest.py")]
-    a = im.parse(argv[3:])
-    assert (a.profile, a.image, a.expect_id) == ("load", IMAGE_ID, IMAGE_ID)
-    assert (a.source, a.installed) == (prefix / "src", prefix)
-    assert a.docker_host == f"unix://{tmp_path}/docker.sock"
-
-
 # Round-5 follow-ups --------------------------------------------------------------------
 
 
@@ -2203,22 +2061,3 @@ def test_a_report_nobody_receives_exits_2_in_a_real_process(stdout, world, tmp_p
         capture_output=False, stderr=subprocess.DEVNULL, check=False,
     )  # fmt: skip
     assert done.returncode == 2
-
-
-def test_load_image_refuses_before_any_docker_call(tmp_path):
-    done, log = _load_image(tmp_path, "ab" * 32)  # unprefixed
-    assert done.returncode == 1 and log == []
-
-
-def test_load_image_refuses_without_a_verifier_before_any_docker_call(tmp_path):
-    done, log = _load_image(tmp_path, IMAGE_ID, drop_verifier=True)
-    assert done.returncode == 1 and "no verifier" in done.stderr and log == []
-
-
-def test_every_load_image_docker_call_names_the_account_daemon(tmp_path):
-    done, log = _load_image(tmp_path, IMAGE_ID)
-    assert done.returncode == 0
-    docker_calls = [line for line in log if not line.startswith("python")]
-    assert docker_calls and all(
-        line.startswith(f"--host unix://{tmp_path}/docker.sock ") for line in docker_calls
-    )

@@ -1,9 +1,14 @@
 # BrandSentinel services on the service account's rootless Docker.
 #
-# Sandbox networks and the egress proxy (U18):
-#   docker compose -f docker/compose.yaml --profile sandbox up -d
-# Optional CertStream source:
-#   docker compose -f docker/compose.yaml --profile certstream up -d
+# Sandbox networks and the egress proxy (U18), started only through the wrapper, which
+# passes the image by ID (B7 U13c; BS_SANDBOX_IMAGE has no default, so a plain
+# `docker compose up` cannot start the proxy):
+#   python -I -B scripts/service-account/compose_gate.py --host unix://... \
+#       --stack sandbox --config <absolute config> up
+# Optional CertStream source (pinned image, no sandbox image; the inert ID only
+# satisfies the required variable and names no image):
+#   BS_SANDBOX_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+#       docker compose -f docker/compose.yaml --profile certstream up -d
 # The lab is a separate project: docker/lab.compose.yaml.
 name: brandsentinel
 
@@ -25,7 +30,7 @@ services:
   # bs_sandbox address; bs_egress is its route out.
   egress-proxy:
     profiles: ["sandbox"]
-    image: brandsentinel-sandbox:local
+    image: ${BS_SANDBOX_IMAGE:?start sandbox-image services only through scripts/service-account/compose_gate.py}
     pull_policy: never
     container_name: bs-egress-proxy
     command: ["brandsentinel", "proxy", "--listen", "172.31.251.2:3128"]

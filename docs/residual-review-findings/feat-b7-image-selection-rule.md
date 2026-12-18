@@ -48,7 +48,7 @@ Nothing in this step enforces image identity. The later runtime step calls it fr
   Installation detection is `identity.running_from_installation`: a root-owned `INSTALL` record beside the interpreter or above the package.
 - **Saved set-user-ID.** Only the real and effective user IDs are compared (D3). A process whose saved user ID alone is the account selects "not enforced". Selection happens once per run, so switching afterwards is not seen. This is theoretical, because the CLI is never set-user-ID.
 - **Root is not refused here.** The CLI and preflight already refuse effective UID 0 for every sandbox and store command. Root with an anchor and a development store selects "not enforced".
-- **The anchor parser's open findings** (pre-existing, unchanged; see the [approval reader page](feat-b7-image-approval-reader.md#pre-existing-anchor-findings-unresolved-not-changed-here)) carry over: duplicate keys keep the last value, and the account pattern accepts a trailing newline. The rule's account comparison inherits both. They stay open for scoped triage before U3/U4 release acceptance.
+- **The anchor parser's findings** (pre-existing; see the [approval reader page](feat-b7-image-approval-reader.md#pre-existing-anchor-findings-fixed-2026-11-28)): duplicate keys kept the last value, and the account pattern accepted a trailing newline; the rule's account comparison inherited both. Both were fixed on 2026-11-28 (K19 findings 1 and 2).
 
 ## Verification (development only, 2026-11-23)
 

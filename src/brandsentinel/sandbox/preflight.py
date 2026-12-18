@@ -219,6 +219,11 @@ def _image_policy(config: Config, report: Report) -> _ImagePolicy | None:
     return _ImagePolicy(True, record.image_id)
 
 
+# The reference that activation (U13b, G5c) moves to the approved ID. When enforcing it
+# must agree with the record and the configured sandbox.image.
+ACTIVE_REFERENCE = SandboxSettings().image
+
+
 def short_id(image: str) -> str:
     """An image ID shortened for display: `sha256:` and 12 hex digits."""
     return image[:19]
@@ -275,12 +280,26 @@ async def check_runtime(docker: DockerCli, config: Config) -> Report:
         return report
     report.add("sandbox_image", True, short_id(resolved))
     if policy is not None and policy.enforce:
-        report.add(
-            "image_approved",
-            resolved == policy.approved,
+        approved = policy.approved or ""
+        ok = resolved == approved
+        detail = (
             f"{settings.image} resolves to {short_id(resolved)}, not the approved"
-            f" {short_id(policy.approved or '')}",
+            f" {short_id(approved)}"
         )
+        if ok and settings.image != ACTIVE_REFERENCE:
+            # Complete eligibility (B7 A7): the record and the active reference together.
+            # A configuration naming the approved ID itself must not stand in for the
+            # activation (G5c), which moves only ACTIVE_REFERENCE.
+            active = await docker.call(
+                "image", "inspect", "--format", "{{.Id}}", "--", ACTIVE_REFERENCE
+            )
+            active_id = active.stdout.strip() if active.ok else ""
+            ok = active_id == approved
+            detail = (
+                f"{ACTIVE_REFERENCE} resolves to {short_id(active_id) or 'nothing'}, not the"
+                f" approved {short_id(approved)}: not activated"
+            )
+        report.add("image_approved", ok, detail)
     if report.ok:
         report.image_id = resolved
     return report

@@ -6,6 +6,7 @@ Environment variables may override paths only.
 
 import ipaddress
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,6 +199,10 @@ class DnsSettings(_Section):
         return v
 
 
+_LAB_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_LAB_HOSTNAME = re.compile(rf"(?:{_LAB_LABEL}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?")
+
+
 class LabSettings(_Section):
     """Lab mode (KTD13): adds exactly the pinned lab subnet and a hostname map."""
 
@@ -213,6 +218,11 @@ class LabSettings(_Section):
             raise ValueError(f"lab subnet must be {LAB_SUBNET}")
         net = ipaddress.ip_network(LAB_SUBNET)
         for name, ip in self.hosts.items():
+            # netguard compares hosts with these keys verbatim: a key must be a canonical
+            # hostname (lower case, no trailing dot, alphabetic last label), never an
+            # address literal in any spelling (B7 K19 finding 5).
+            if not _LAB_HOSTNAME.fullmatch(name) or len(name) > 253:
+                raise ValueError(f"lab host {name!r} is not a canonical hostname")
             if ipaddress.ip_address(ip) not in net:
                 raise ValueError(f"lab host {name!r} address {ip} is outside {LAB_SUBNET}")
         return self

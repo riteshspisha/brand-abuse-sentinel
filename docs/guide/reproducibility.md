@@ -40,7 +40,8 @@ registries and the candidate sites themselves. Run them only with a scratch conf
 only when contacting those parties is acceptable to you.
 
 ```sh
-docker compose -f docker/compose.yaml --profile certstream up -d    # local certstream-server-go (optional)
+BS_SANDBOX_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+    docker compose -f docker/compose.yaml --profile certstream up -d    # local certstream-server-go (optional; the inert ID names no image)
 uv run brandsentinel -c scratch.yaml analyze isha.in                 # passive: DNS, RDAP, TLS, similarity; no case
 uv run brandsentinel -c scratch.yaml sweep isha.in                   # one dnstwist sweep (many DNS queries)
 uv run brandsentinel -c scratch.yaml run --no-dnstwist --duration 150   # live CertStream
@@ -63,14 +64,21 @@ Requirements, checked by `brandsentinel sandbox check`:
 - subordinate UID/GID ranges for your user;
 - about 3–4 GiB for the sandbox image (`scripts/check-disk-budget.sh`).
 
+The image build is offline: it needs the verified Ubuntu snapshot cache (about 39 MB, filled
+once with `scripts/ubuntu-snapshot-cache.py fetch`), the verified Python wheel cache (filled
+once with `scripts/python-wheel-cache.py fetch`), and the pinned base image already loaded or
+a verified `docker save` of it in `BASE_IMAGE_ARCHIVE`; see
+[Build inputs](../runbooks/sandbox.md#build-inputs).
+
 On a developer machine you are the owner of the code, so `brandsentinel run` refuses to
 start unless a local config sets `runtime.allow_developer_account: true`. Even then its
 sandbox stages run only lab content. That override is for development only.
 
 ```sh
-scripts/build-sandbox-image.sh                               # brandsentinel-sandbox:local; refuses a rootful endpoint
-docker compose -f docker/compose.yaml --profile sandbox up -d   # bs_sandbox network + egress proxy
-docker compose -f docker/lab.compose.yaml up -d                 # lab sites + lab proxies (internal networks)
+UBUNTU_SNAPSHOT_CACHE=<cache dir> PYTHON_WHEEL_CACHE=<wheel dir> scripts/build-sandbox-image.sh   # brandsentinel-sandbox:local; refuses a rootful endpoint
+CFG=$(mktemp --suffix=.yaml) && printf 'data_dir: %s/data\n' "$PWD" > "$CFG"   # explicit config for the Compose wrapper
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack sandbox --config "$CFG" up   # bs_sandbox + egress proxy, by image ID
+uv run python -I -B scripts/service-account/compose_gate.py --host "$DOCKER_HOST" --stack lab --config "$CFG" up       # lab sites + lab proxies (internal networks)
 uv run brandsentinel -c dev-lab.yaml sandbox check              # account, runtime, network + direct-egress probe
 uv run brandsentinel -c dev-lab.yaml sandbox selftest media
 uv run brandsentinel -c dev-lab.yaml sandbox selftest browser
