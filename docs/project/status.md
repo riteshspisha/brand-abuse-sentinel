@@ -102,41 +102,36 @@ its container ([security model](../concepts/security.md#image-identity)). It is
 implemented (merged as #37, 2026-11-25) and development-tested: its Docker gate (SP3) failed
 on 2026-11-25 on a pre-existing lab-mode DNS lookup, since fixed, and then passed on the
 integration commit (622 passed, 0 skipped). It is not promoted: release acceptance (U3) and production acceptance
-(G8) take their own evidence. Compose starts by ID (U13c) are development-tested offline only.
+(G8) take their own evidence. Compose starts by ID came with U13 (below).
 
-U13's first step, the G1 stream filter (`scripts/service-account/stream_filter.py`), is
-development-tested, and nothing calls it yet. Its previous version passed a test against a
-scratch developer daemon; the current one, which also admits a representative sandbox-image
-build's metadata, is tested offline only
-([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)).
-It remains a proposed control. U13's second step, staging through the filter, approval and
-activation by image ID (`scripts/service-account/image_gate.py`, `load-image.sh`), is
-development-tested offline only with a stubbed Docker; it is not installed
-([residual findings](../residual-review-findings/feat-b7-image-gate.md)). U13's third
-step, the Compose wrapper (`scripts/service-account/compose_gate.py`), which starts the
-proxies only by the approved and activated image ID, with the test starts and
-`validate.sh` going through it, is development-tested offline only with a stubbed Docker
-and Compose; no real daemon has run it. It is an accident control within the account,
-and its post-start check is detection, not prevention
-([residual findings](../residual-review-findings/feat-b7-compose-gate.md)). The U13 P-1
-correction, on a feature branch and development-tested offline only, does three things:
-- Compose only creates, and the wrapper starts verified container IDs;
-- on enforced starts and `recover`, the image lock spans every process the wrapper starts;
-- the next start recovers after an abnormal end.
+U13, image loading and activation by ID, is implemented (merged as #40, 2026-12-18) and
+development-tested. Its developer-host acceptance is complete; it is **not installed or
+promoted**, and nothing has run under the service account. It has these parts:
+- the G1 stream filter (`scripts/service-account/stream_filter.py`), through which
+  `load-image.sh` stages an image
+  ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)). It stays a
+  proposed control until U3's dry run on the release stream;
+- approval and activation by image ID (`scripts/service-account/image_gate.py`)
+  ([residual findings](../residual-review-findings/feat-b7-image-gate.md));
+- the Compose wrapper (`scripts/service-account/compose_gate.py`), which lets Compose only
+  create and starts verified container IDs, the proxies only on the approved and activated
+  image. On enforced starts and `recover`, every process it starts holds the image lock, and
+  the next start recovers after an abnormal end. It is an accident control within the account, and its
+  post-start check is detection, not prevention
+  ([residual findings](../residual-review-findings/feat-b7-compose-gate.md),
+  [U13 P-1](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md));
+- an image build that takes its Ubuntu packages, Python wheels and base image only from
+  verified local inputs ([Build inputs](../runbooks/sandbox.md#build-inputs)).
 
-Its real-daemon test needs a separate authorization
-([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)). U13's
-integrated real-daemon gate, including `docker or security` and the lab Compose path, has
-not run. The image build now reads its Ubuntu packages from a verified local copy of the
-pinned snapshot files (`scripts/ubuntu-snapshot-cache.py`,
-[Ubuntu package snapshot](../runbooks/sandbox.md#ubuntu-package-snapshot)): tested offline
-with unit tests and against real APT on a scratch Ubuntu root with no network; no Docker
-build has used it yet. On a feature branch, development-tested offline only: the build
-also takes its Python wheels and base image only from verified local inputs
-([Build inputs](../runbooks/sandbox.md#build-inputs)). No image has been built from them.
-On the developer's machine, offline, the image path's wheel command with genuine backend
-wheels gave the same wheel as `install.sh`'s command; the full image build and its
-runtime wheels are not yet shown.
+The evidence is from scratch rootless daemons on the developer's host:
+- an integrated run on 2026-12-17: offline image build, 114 of 114 filter cases, staging to
+  activation, and the Compose wrapper. Its kill trials left residuals that the owner accepted;
+- SP3 on 2026-12-18 on the accepted candidate, whose tree is the merged one: `docker or
+  security` 630 passed and `lab` 73 passed, 0 skipped.
+
+The release commit is not frozen, and U3 (the release build, with its own SP3 run) has not
+started. The G8 rollback start and restart behaviour under the production daemon have not been
+exercised.
 
 Until all of them ship, the
 [production CLI rules](../operations/deployment.md#production-cli-operations) are

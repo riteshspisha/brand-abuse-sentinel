@@ -4,12 +4,14 @@ These are the known limits of the change that makes `scripts/build-sandbox-image
 only from verified local inputs ([Build inputs](../runbooks/sandbox.md#build-inputs);
 plan `docs/plans/2026-12-14-001-feat-offline-build-inputs-plan.md`).
 
-**Status: development-tested offline only; owner-accepted at the development checkpoint
-(2026-12-16).** The tools were tested with synthetic wheels and archives, real uv run offline,
+**Status: accepted on the developer's host and merged (#40, 2026-12-18); not used for a release
+build yet.** Two images have been built this way on scratch rootless daemons (2026-12-17 and
+2026-12-18), and SP3 passed on the second. The owner accepted the tools at the development
+checkpoint on 2026-12-16. The tools were tested with synthetic wheels and archives, real uv run offline,
 and the build script's fragments run against a stubbed Docker. On the developer's machine,
 offline, the image path's wheel command with genuine backend wheels gave the same wheel as
-`install.sh`'s command, for one source commit and those two commands only. No image has been
-built this way, and no real daemon has run it (U6).
+`install.sh`'s command, for one source commit and those two commands only. The
+table of open limits below was written before those builds.
 
 ## Fixed after review (full-depth review, 2026-12-14)
 
@@ -91,6 +93,12 @@ model.
 | The three acquisition scripts each carry their own `Refused`, hashing and curl wrapper | A future hardening fix must be applied in each | Kept separate on purpose, like `ubuntu-snapshot-cache.py`; a shared module is future work |
 
 ## Open for U6 and integrated acceptance
+
+**Update 2026-12-18.** Both builds requested no pull, and their consumed-ID, log and daemon-event
+checks passed on a dedicated scratch daemon. In both images the installed modules import from the
+image's environment and `pip check` reports only the known `virtualenv`/`filelock` conflict. The
+daemon kept its network, so this is still observation, not prevention. U3 builds the release
+commit's wheel and image.
 
 Not claimed: zero daemon egress. Log and event silence is observation, not prevention.
 

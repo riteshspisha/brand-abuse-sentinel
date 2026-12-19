@@ -61,7 +61,7 @@ Nothing in this step enforces image identity. The record `/etc/brandsentinel/ima
 
 ## Pre-existing anchor findings (fixed 2026-11-28)
 
-Both findings concern `src/brandsentinel/store/identity.py`, which this change does not modify. They need a **scoped triage before U3/U4 release acceptance**. The approval record inherits neither of them, because it is matched on its fixed form.
+Both findings concern `src/brandsentinel/store/identity.py`, which this change does not modify. They need a **scoped triage before U3/U4 release acceptance**. **Update 2026-12-18:** both fixes are in `main` (`ea3ded9`, `89f9e7a`, merged with #40). No code work remains; closing the triage is the owner's decision. The approval record inherits neither of them, because it is matched on its fixed form.
 
 1. **Duplicate keys are accepted.**
    - `identity._parse_anchor` reads the anchor with `yaml.safe_load`, and PyYAML keeps the last value of a duplicate key.

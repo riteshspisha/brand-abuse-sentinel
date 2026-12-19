@@ -53,8 +53,9 @@ U13c's review found that enforcing compared only the configured `sandbox.image` 
 - **No mid-run revocation** (plan residual). A run keeps the ID it resolved and approved at
   start. A record or tag changed during a run is seen only at the next preflight. The
   browser client's per-launch network check re-reads the proxy's image, but not the record.
-- **Compose is U13's (F6).** `docker/compose.yaml` and `docker/lab.compose.yaml` still start
-  the proxies by `brandsentinel-sandbox:local`. U14 detects a proxy on another image when
+- **Compose is U13's (F6).** When this was written, `docker/compose.yaml` and
+  `docker/lab.compose.yaml` started the proxies by `brandsentinel-sandbox:local`; since U13
+  (merged in #40, 2026-12-18) they start by approved ID, through the wrapper. U14 detects a proxy on another image when
   enforcing (`proxy_image`); it does not prevent the start.
 - **Development hosts do not compare the proxy.** When not enforcing, the proxy's image is
   not compared with the resolved ID. The plan requires the comparison only when enforcing,

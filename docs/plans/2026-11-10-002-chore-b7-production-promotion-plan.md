@@ -51,13 +51,13 @@ origin: docs/plans/2026-11-09-001-post-i1-engineering-backlog.md
   - U1 and U2 are done, and so is U9 (PR-1, #25).
   - U10 (PR-2) is merged: #26 into `main` `f4de71d`, 2026-11-18, under OB10 (corrected 2026-11-18).
   - U16 is merged: #31 into `main` `a29f29d`, 2026-11-19. X21 is resolved for U3's release build (U3 prerequisite 1). The OB11 upstream cross-check of the uv and archive pins is a separate requirement that gates U3's release acceptance (added 2026-11-19). **Update 2026-11-25:** the cross-check was done on 2026-11-19: the CPython 3.12.14 archive pin (`269b2c99…`) matches the upstream release digest and verified Sigstore SLSA provenance, and the uv 0.12.20 binary pin (`b8299463…`) equals the `uv` in the upstream release archive, whose digest and SLSA provenance were verified. The owner accepted the result. U3 still cites that evidence in its build record and repeats the check only if a pin changes.
-  - U12 is merged: #28 into `main` `5f33409`, 2026-11-16. U11 is merged: #29 into `main` `749c8b8`, 2026-11-17. U13 and U14 have not started, and U3 is on HOLD (corrected 2026-11-19). Update 2026-11-25: U14 is merged (#37, `main` `13f1d70`; see the next item); U13 has not started.
+  - U12 is merged: #28 into `main` `5f33409`, 2026-11-16. U11 is merged: #29 into `main` `749c8b8`, 2026-11-17. U13 and U14 have not started, and U3 is on HOLD (corrected 2026-11-19). Update 2026-11-25: U14 is merged (#37, `main` `13f1d70`; see the next item); U13 has not started. **Update 2026-12-18:** U13 is merged: #40 into `main` `1207acb` (see U13).
   - U15 is done: development evidence, reviewed by the owner on 2026-11-22 (see "U15 results"). The U10 correction it led to is merged: #33 into `main` `b628cf7`, 2026-11-22.
   - **U14 has started (2026-11-23).**
     - OB8 option C is confirmed.
     - The approval-record reader is merged: #35 into `main` `859f458`.
     - The selection rule is merged: #36 into `main` `986c7c4`, 2026-11-23, under decisions D1-D4 (see U14).
-    - **Update 2026-11-25:** preflight, the runner and by-ID creation are implemented (`76b8548`). The first SP3 run on that commit failed on a pre-existing lab-mode DNS lookup; the fix (`fbfbdc6`) is merged into the U14 branch as `4cf97f9`, and SP3 passed on that commit (622 passed, 0 failed, 0 errors, 0 skipped). This is development evidence. **U14 is merged:** #37 into `main` `13f1d70`, 2026-11-25, a merge commit whose tree equals `4cf97f9`'s. It is not released or promoted: U3 and G8 take their own acceptance evidence (KTD13). U13 has not started.
+    - **Update 2026-11-25:** preflight, the runner and by-ID creation are implemented (`76b8548`). The first SP3 run on that commit failed on a pre-existing lab-mode DNS lookup; the fix (`fbfbdc6`) is merged into the U14 branch as `4cf97f9`, and SP3 passed on that commit (622 passed, 0 failed, 0 errors, 0 skipped). This is development evidence. **U14 is merged:** #37 into `main` `13f1d70`, 2026-11-25, a merge commit whose tree equals `4cf97f9`'s. It is not released or promoted: U3 and G8 take their own acceptance evidence (KTD13). U13 has not started. **Update 2026-12-18:** U13 is merged (#40).
 
   Each step marked **[AUTH]** or **[PRIV-READ]** needs its own explicit owner authorization (`AGENTS.md` §6).
 - **Authority:**
@@ -132,7 +132,7 @@ The owner holds the U1 report and its sealed evidence. Repository-derivable fact
 
 **Terms.** The owner-held U3 proposal splits U3's authorization into three slices:
 - **AU3-A:** offline (pinned inputs, wheel builds, test suites);
-- **AU3-B:** the image build, which needs package-index access for its pip layer, and registry access for the `docker/dockerfile:1` frontend and the base image only if a read-only check shows they are not already present;
+- **AU3-B:** the image build, which needs package-index access for its pip layer, and registry access for the `docker/dockerfile:1` frontend and the base image only if a read-only check shows they are not already present; **Amended 2026-12-18 (U13, #40):** the build takes its Ubuntu packages, Python wheels and base image only from verified local inputs, and does not use the `docker/dockerfile:1` frontend, so AU3-B covers the build on the developer's Docker and no index or registry access. Acquiring a missing input is a separate step with its own network authorization;
 - **AU3-C:** the Docker gates, including the SP3 tests that need public egress.
 
 "U3-A" is a run under AU3-A. The owner's remediation records call the units U9, U10 and U11 "PR-1", "PR-2" and "PR-3". Both names are kept.
@@ -164,7 +164,7 @@ The owner holds the U1 report and its sealed evidence. Repository-derivable fact
 | U10 | PR-2 | draft #26, head `e3a135a` on base `f78913d`. CI passes; CI does not run the verifier tests. Five review rounds. Not authorized to merge. **Update 2026-11-18:** merged as `main` `f4de71d` (OB10) |
 | U11 | PR-3 | not started |
 | U12 | none | not started |
-| U13 | none | not started; needs this amendment |
+| U13 | none | not started; needs this amendment. **Update 2026-12-18:** merged (#40, `main` `1207acb`); developer-host acceptance complete (see U13); not promoted |
 | U14 | none | not started; scope decision OB8. **Update 2026-11-23:** OB8 option C confirmed. The approval-record reader is merged (#35, `main` `859f458`). The selection rule is merged (#36, `main` `986c7c4`). **Update 2026-11-25:** preflight, runner and by-ID enforcement implemented; SP3 passed on `4cf97f9` after the lab-mode DNS fix (see U14). Merged (#37, `main` `13f1d70`, 2026-11-25); not promoted |
 | U15 | none | not started; Docker-behaviour probe and M8 characterization before U13 (review finding, revision 2026-11-16). **Update 2026-11-22:** done, development evidence, owner-reviewed ("U15 results") |
 
@@ -678,7 +678,7 @@ A pre-start tag check followed by `compose up` is a time-of-check/time-of-use ra
 - **Provenance and self-attestation.** The expected ID must be copied from sealed records. The G5a report is produced by the account; only the owner's approval binds it.
 - **Parser differential.** The filter's view of the tar stream (Python) and the daemon's (Go) could differ on crafted input. The structural refusals above narrow this, and U13 tests the known divergence points.
 
-**Amendment U13 P-1 (2026-12-09; development-tested offline only, not accepted).** U13's integrated gate stopped in its kill trial. A follow-up diagnostic, inconclusive about its own question and deriving no amendment, established two facts. The image lock was free while the Compose plugin still ran after a killed wrapper. The daemon completes requests up to about 0.8 s after they were sent. A third fact comes from Compose 5.8.1's source: its own `start` and `restart` start every container of the project listed at that moment. So a create from a killed operation landing after the `start` precheck would have been started by the next wrapped start, on a once-approved, possibly withdrawn image. The owner authorized a product correction ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)):
+**Amendment U13 P-1 (2026-12-09; accepted on the developer's host and merged in #40, 2026-12-18; not promoted).** U13's integrated gate stopped in its kill trial. A follow-up diagnostic, inconclusive about its own question and deriving no amendment, established two facts. The image lock was free while the Compose plugin still ran after a killed wrapper. The daemon completes requests up to about 0.8 s after they were sent. A third fact comes from Compose 5.8.1's source: its own `start` and `restart` start every container of the project listed at that moment. So a create from a killed operation landing after the `start` precheck would have been started by the next wrapped start, on a once-approved, possibly withdrawn image. The owner authorized a product correction ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)):
 - **The lock spans every child (PF-1).** On enforced starts and `recover`, Compose and every Docker CLI call inherit the lock's descriptor, so the lock is free only when the last of them has ended. This covers processes, not the daemon's work.
 - **Only the wrapper starts, by verified container ID.**
   - `up` runs Compose as `up --no-start`.
@@ -691,7 +691,7 @@ A pre-start tag check followed by `compose up` is a time-of-check/time-of-use ra
   - Settling is a clean-up heuristic; no security property depends on it.
   - **Debris versus anomaly (revision 2, 2026-12-11):** with a marker present, recovery removes a never-started wrong-image container without force and the start continues; a wrong-image container that had run is removed and the start stops (`recovery_anomaly`); every later start refuses (`review_pending`) until an operator runs `recover`. Without a marker, `start`/`restart` still refuse. Nothing on a non-record image is started either way.
 - **Owner decisions (2026-12-11, in principle, pending the validations assigned on the residual page):** accepted: no instantaneous revocation for an ordinary approved-to-approved transition; settling as a heuristic with the bounded event history disclosed; an orphaned lock holder and temporary-name containers as availability limits; the accident-control boundary; automatic recovery of debris. Not accepted: continued execution of an image withdrawn because it failed (a bounded withdrawal procedure is proposed there). Conditional: the G8 rollback start outside the wrapper (a procedural correction is proposed there: the rollback's own start through the wrapper, before the code exchange; M8's later unwrapped Compose is unchanged); the tmpfs marker and daemon-restart behaviour.
-- **Order:** P-1 real-daemon validation on a scratch daemon, then kit v22 bound to the validated P-1 commit, then r9 (including SP3 on that commit), then U13 acceptance and the pull request whose head is that commit. Nothing merges before r9 and SP3 pass on it.
+- **Order:** P-1 real-daemon validation on a scratch daemon, then kit v22 bound to the validated P-1 commit, then r9 (including SP3 on that commit), then U13 acceptance and the pull request whose head is that commit. Nothing merges before r9 and SP3 pass on it. **Update 2026-12-18:** done. The P-1 validation passed on 2026-12-12; the later integrated runs and SP3 passed as recorded under U13.
 - **Kit v22 must bind the validated candidate** and model the new start sequence (`up --no-start`, starts by ID, `recover`, `recovery_anomaly`).
 
 ### Activation sequence (option C; directional)
@@ -849,6 +849,10 @@ So C3 and C4 are compatible with B3 as written.
 | `dockerd-rootless.sh` | sha `20020363…` | developer copy matches (measured) | re-verify; `install.sh` checks it |
 | uv binary | the version used for M8 | unpinned by hash | record version and hash; pin. **Amended 2026-11-18:** U3-A measured uv 0.12.20, sha256 `b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246`. This pin is also the anchor of the Python archive's expected checksum (U16). `install.sh` checks the `uv` it runs against this pin before the Python install (OB11 (a), U16). A mismatch is a refusal, and in U3 a STOP. The pin was measured on first use. Until the upstream cross-check (OB11, required before U3's release acceptance), it and the archive pin come from the same developer environment and carry no independent provenance |
 | build backend (X16) | not pinned; the M8 image and rehearsal wheels were built with different versions | unpinned (`hatchling>=1.25`) | U11 pins it, with hashes, for both wheel-build paths. The pinned version must be in the verified uv cache |
+| image build: Python wheels, runtime and backend (added 2026-12-18) | package index, during the build | verified offline wheelhouse, used in U13's acceptance builds | `python-wheel-cache.py verify` against the release commit's `uv.lock` and `build-constraints.txt`, then passed as `PYTHON_WHEEL_CACHE`. A missing or refused wheel is a HOLD |
+| image build: base image (added 2026-12-18) | registry or the daemon's cache | verified archive of the pinned digest | `image-archive.py` before loading, passed as `BASE_IMAGE_ARCHIVE`. Unset only when the pinned base is already verified and loaded |
+| image build: Ubuntu packages (added 2026-12-18) | the daemon's cached layers | verified copy of the pinned snapshot | `ubuntu-snapshot-cache.py verify` against `docker/ubuntu-snapshot.lock`, passed as `UBUNTU_SNAPSHOT_CACHE` |
+| lab web image, for the lab stack (added 2026-12-18) | registry or the daemon's cache | verified archive of the pinned digest | `image-archive.py` before loading, unless already loaded by its pin |
 
 **U3-A status of these inputs (owner-held evidence, 2026-11-11):**
 - the Python archive passed its checksum (uv also rejected a tampered copy) and is now in durable developer storage, which resolves X14 and K1;
@@ -901,12 +905,12 @@ That clone predates U9-U14, so U3 takes a new clone of the release commit (KTD11
   - OB9 decided;
   - the lean workflow accepted;
   - U15's diagnostic results reviewed;
-  - the developer daemon's build cache confirmed (read-only, under AU3-B) to hold M8's layers 0-4, and the `docker/dockerfile:1` frontend and base image present. A cache miss is a HOLD for an apt-archive egress decision, never an implicit fetch.
+  - the offline build inputs verified against the release commit's pins: the wheelhouse, the base-image archive (or the base already verified and loaded) and the Ubuntu snapshot copy ("Pinned inputs"; [Build inputs](../runbooks/sandbox.md#build-inputs)). A missing or refused input is a HOLD for a separately authorized acquisition, never an implicit fetch. (Amended 2026-12-18: this replaces the check of the daemon's build cache for M8's layers 0-4 and the `docker/dockerfile:1` frontend, which the build no longer uses.)
 
   U3-A on `36872db` is historical. Its input checks do not transfer to the release commit unless an input is unchanged and re-verified against its pin.
 - **Goal:** the "Pinned inputs" table, on a frozen clone of the release commit, then:
   - **Wheels:** two offline builds, one through each path (the image build script and `install.sh`'s build step), with equal sha256. Each carries the backend version U11 pins.
-  - **Image:** one build, tagged with a scratch candidate tag (the build script's tag override), never the developer's `:local`. Lower layers equal to M8's. Two streamed `docker save` digests compared.
+  - **Image:** one build, tagged with a scratch candidate tag (the build script's tag override), never the developer's `:local`. Its base layers equal the pinned base image's. (Amended 2026-12-18: the build no longer reuses M8's cached layers, so equality with M8's layers 0-4 is not expected, and the daemon increment estimated from sharing them is measured again here.) Two streamed `docker save` digests compared.
   - **Release check:** `image_manifest.py --profile release`, bound with `--expect-wheel-sha256` and `--expect-id`. `verdict: ok`, with no INCOMPLETE and every rule evaluated. The owner reviews every `excluded` entry, the reported `config` (Entrypoint, Cmd, PATH, the environment) and the startup hooks inventoried outside the venv.
   - **Real-image assumptions:**
     - the venv's install and bytecode paths;
@@ -1145,7 +1149,13 @@ Status (production-accepted, *operator-reported*), `deployment.md` and `AGENTS.m
   - **Not a prerequisite** of this amendment, U10, U11, U13, U14, U15 or any owner decision. Until U12 merges, their gates treat the `test_events` failure as a named recorded exception, as U10's gate does.
   - **Its one gate role** is U3's offline-suite acceptance (0 failed) on the release commit, so it must be in the release commit.
 
-### U13. Image loading and activation by ID [DEV]
+### U13. Image loading and activation by ID [DEV]: **merged** (#40, 2026-12-18)
+
+- **Result (2026-12-18).** Merged into `main` `1207acb`, whose tree equals that of the accepted candidate `91d6377`. Developer-host acceptance is complete, on scratch rootless daemons of the developer's account:
+  - **Integrated run (2026-12-17):** offline image build; the real-daemon filter test, 114 of 114 cases as expected; staging, the load-profile check against a scratch install, approval and activation by ID; the Compose wrapper. The kill trials ended with residuals the owner accepted: some creates completed within 2 s of the kill and were never started, and two trials of the activation race were not exercised ([residuals](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md#real-daemon-results-2026-12-18)).
+  - **SP3 (2026-12-18):** `docker or security` 630 passed and `lab` 73 passed, both with 0 failed, 0 errors, 0 skipped.
+  - **Offline suite (2026-12-18):** 4368 passed, 0 failed, 0 errors, 0 skipped, 119 deselected; `ruff check` clean.
+  - **Not shown:** anything under the service account or in production, the G8 rollback start, and restart behaviour under the production daemon. U3 repeats SP3 on the release commit and runs the filter on the release stream; until then the G1 filter stays a proposed control.
 
 - **Goal:** the controls of "How I-IMG is enforced", "The G1 stream filter" and "Compose": the filter, G5a/G5b/G5c and G5r, the Compose wrapper and image lock, ID-only rollback, and the test-start changes.
 - **Dependencies:**
@@ -1273,7 +1283,7 @@ Status (production-accepted, *operator-reported*), `deployment.md` and `AGENTS.m
     - the docs listed above.
 
     Compose enforcement is U13's (D4).
-- **Open before U3/U4 release acceptance:** two pre-existing findings in the anchor parser, which the selection rule depends on. Both need a scoped triage; neither is changed in U14 so far. They are recorded in `docs/residual-review-findings/feat-b7-image-approval-reader.md`.
+- **Open before U3/U4 release acceptance:** two pre-existing findings in the anchor parser, which the selection rule depends on. Both need a scoped triage; neither is changed in U14 so far. **Update 2026-12-18:** both are fixed in `main` (`ea3ded9`, `89f9e7a`, merged with #40), with regression tests; what remains is the owner's closure of the triage. They are recorded in `docs/residual-review-findings/feat-b7-image-approval-reader.md`.
   - duplicate anchor keys are accepted, and the last value wins;
   - the account pattern accepts a trailing newline.
 
@@ -1722,15 +1732,15 @@ On a STOP: stop, classify, preserve, report. Never retry without a new authoriza
   | U10 merge | done: merged 2026-11-18 as #26 into `main` `f4de71d` (OB10) |
   | U15 | after this amendment; its own developer-Docker authorization: local builds with no network (`FROM scratch` images, probe images `FROM` a scratch tag of the M8 image ID), an offline scratch install of the M8 commit from the pinned uv cache, and the existing M8 image read-only by ID; no change to `:local` or lab images. **Update 2026-11-22:** done; results reviewed by the owner ("U15 results") |
   | U14 | after OB8 and U15's results; its SP3 merge gate needs developer Docker and egress |
-  | U13 | after U10 and U14 merge, and U15's results; its merge gate needs developer Docker and egress, and a separate developer Docker authorization for the real-daemon filter acceptance test on an isolated daemon |
+  | U13 | after U10 and U14 merge, and U15's results; its merge gate needs developer Docker and egress, and a separate developer Docker authorization for the real-daemon filter acceptance test on an isolated daemon. **Update 2026-12-18:** done: merged as #40 into `main` `1207acb`. Its run authorizations are spent |
   | U16 | contract approved in principle and OB11 decided (a), 2026-11-18. **Implementation HOLD** until its own authorization; offline, no Docker; then a separate merge approval. **Update 2026-11-19:** done: merged as #31 into `main` `a29f29d`. The OB11 upstream cross-check was done on 2026-11-19 and accepted; U3 cites it (below) |
 - **U3:** **HOLD** until all of these hold:
-  1. U9-U13 are merged (and U14 per OB8), and the release commit is frozen (KTD11), and X21 is resolved (added 2026-11-18) by U16's merge (amended 2026-11-18);
-  2. the owner authorizes AU3-A, AU3-B and AU3-C (the developer's Docker daemon; package-index access for the image's pip layer; public egress for the SP3 tests that need it);
+  1. U9-U13 are merged (and U14 per OB8) (all merged as of 2026-12-18), and the release commit is frozen (KTD11; not done), and X21 is resolved (added 2026-11-18) by U16's merge (amended 2026-11-18);
+  2. the owner authorizes AU3-A, AU3-B and AU3-C (the developer's Docker daemon; public egress for the SP3 tests that need it; amended 2026-12-18: the image build needs no package-index access);
   3. OB9 is decided;
   4. the lean workflow is accepted;
   5. U15's results are reviewed (done 2026-11-22);
-  6. the developer daemon's build cache, frontend and base image are confirmed present (read-only, under AU3-B).
+  6. the offline build inputs are verified against the release commit's pins (amended 2026-12-18; see U3's prerequisites).
 
   U3's release acceptance also waits for the OB11 upstream cross-check of the uv and archive pins, under its own network authorization or from an owner-held copy (added 2026-11-18). Done on 2026-11-19 and accepted; U3 cites that evidence in its build record and repeats the check only if a pin changes.
 - **Every [PRIV-READ] and [AUTH] step:** HOLD.
@@ -1739,7 +1749,7 @@ On a STOP: stop, classify, preserve, report. Never retry without a new authoriza
   - OB3a (trial identity) is undecided. If no non-account identity is accepted, G3 stays blocked and acceptance criterion 8 is waived with the gap recorded.
   - K12 (permissions behind C3) is unverified until P2.
   - The freeze is procedural for the approved account invocation and for pre-B3 trees until G10.
-  - Loading safety (X17) is a promotion blocker until U13 is merged and, per OB8, U14.
+  - Loading safety (X17) is a promotion blocker until U13 is merged and, per OB8, U14. **Update 2026-12-18:** both are merged. The G1 filter still needs U3's dry run on the release stream before G1.
 
 ---
 

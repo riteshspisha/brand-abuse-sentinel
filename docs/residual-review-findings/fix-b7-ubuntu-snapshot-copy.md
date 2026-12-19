@@ -5,12 +5,13 @@ verified local copy of exactly the files of the pinned snapshot that the build n
 ([Ubuntu package snapshot](../runbooks/sandbox.md#ubuntu-package-snapshot)). The trust root,
 the pinned versions and APT's own checks are unchanged. What the copy does not do:
 
-- **No Docker build has used it yet.** The Dockerfile step is tested with a stubbed
+- **Docker builds have used it only on the developer's host.** Two integrated builds passed on
+  scratch daemons (2026-12-17 and 2026-12-18; merged in #40). Before them, the Dockerfile step was tested with a stubbed
   `apt-get` in the unit suite, and against real APT (apt 2.8.3, Ubuntu 24.04.5 base) on a
   scratch root with no network. Real APT's list-file names for a `file:` source, its
   fallbacks (by-hash to plain path, `.xz` to `.gz`) under `--error-on=any`, and the effect
-  of phased updates on candidate selection are confirmed only by those runs until the
-  first integrated build.
+  of phased updates on candidate selection are confirmed by those runs and the two
+  builds, for this snapshot and base image only.
 - **The `--print-uris` check is defence in depth.** It passes when APT prints nothing to
   fetch. It is meaningful only because real APT prints `file:` pool URIs, which the
   scratch-root runs showed. The copy is the only source either way.

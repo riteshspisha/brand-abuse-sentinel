@@ -105,7 +105,7 @@ Implemented in the repository for B7 U14 (KTD12, option C); **not released or
 promoted**. Compose starts the proxies through the wrapper
 (`scripts/service-account/compose_gate.py`, B7 U13c, in the repository and not promoted),
 by the approved and activated ID; the Compose files cannot start them without it. Since
-U13 P-1 (development-tested offline only):
+U13 P-1 (accepted on the developer's host, 2026-12-18):
 - Compose only creates. The wrapper starts exactly the container IDs it has checked
   (proxies against the record, the lab's `lab-web` against its pinned image), so a
   create that a killed earlier operation's daemon work completes late is never started

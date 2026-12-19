@@ -15,10 +15,10 @@ Tests are pytest suites under `tests/`, selected by markers declared in `pyproje
 
 | Command | What it covers | Last recorded result |
 |---|---|---|
-| `uv run pytest -m "not docker and not lab and not models"` | everything that runs without containers | 1524 passed, 1 skipped, 118 deselected, 56.3 s: clean clone on the developer machine, 2026-11-06, `87c0d16` |
+| `uv run pytest -m "not docker and not lab and not models"` | everything that runs without containers | 4368 passed, 0 failed, 0 errors, 0 skipped, 119 deselected, 203.3 s: developer machine, 2026-12-18, `91d6377` (merged as #40) |
 | `uv run pytest -m security` | network policy and fetcher against the adversarial harness | included in the line above |
-| `uv run pytest -m "docker or security"` | the standing security gate (SP3) | 622 passed, 0 failed, 0 errors, 0 skipped, 2747 deselected, 280.8 s: isolated scratch rootless daemon on the developer's account, 2026-11-25, `4cf97f9` (merged as #37) |
-| `uv run pytest -m lab` | lab-site expectations (static, media, browser) | passing at M7 and M8 on the developer runtime (*reported*) |
+| `uv run pytest -m "docker or security"` | the standing security gate (SP3) | 630 passed, 0 failed, 0 errors, 0 skipped, 3857 deselected, 286.1 s: isolated scratch rootless daemon on the developer's account, 2026-12-18, `91d6377` (merged as #40) |
+| `uv run pytest -m lab` | lab-site expectations (static, media, browser) | 73 passed, 0 failed, 0 errors, 0 skipped, 4414 deselected, 170.0 s: the same daemon, date and commit |
 | `uv run ruff check` | lint, including Trojan-Source bidi characters | clean |
 | `uv run pytest tests/unit/test_docs.py tests/integration/test_offline_demo.py` | documentation checks and the offline demo | see [Documentation system](documentation.md) |
 
