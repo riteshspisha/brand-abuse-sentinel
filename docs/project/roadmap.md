@@ -23,6 +23,55 @@ Security remediation of the [2026-11-06 incident](status.md#incident-2026-11-06)
 | DecisionProvider with Kev-0.8B and Laya (advisory only) | U20 | model servers | not started |
 | Labelled evaluation dataset and runner; rules-only vs models comparison | U21 | U20; labels; after M9 | not started |
 
+## Product milestone: Isha Foundation registry and live dashboard (PV5-ISHA)
+
+Owner priority, set 2026-12-19. **Not started.** It is the next product work, and it may be
+developed in its own worktree without waiting for the production promotion gates. It
+continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
+tracks 5 and 6 of the [roadmap alignment](../plans/2026-10-31-001-roadmap-alignment.md).
+
+**Goal:** one complete vertical slice on real data. Isha official website -> provisional
+brand registry -> discovery of external candidate sites -> scoring and evidence -> stored
+findings -> dashboard statistics and cases.
+
+Build it in this order, each step usable on its own:
+
+| Step | Deliver | Reuse | Done when |
+|---|---|---|---|
+| I1 Provisional registry | Domains, official handles, related names, keywords, logo/image/icon references, each with source URL, collection time and status. Seeds: <https://isha.sadhguru.org> and its [official digital handles](https://isha.sadhguru.org/en/official-digital-handles) page, plus the legacy keywords, fuzzy targets and exclusions | `registry/brands.yaml`, `registry/model.py`, `registry/legacy_import.py`. New: an entry type for handles, which the schema lacks | `brandsentinel registry validate` passes and every entry cites its source |
+| I2 Website extraction | Brand names, metadata, handles, image and icon references from permitted official pages, written as `candidate` entries for review | The hardened fetcher and the reference collector. Scrapling parses the pages they fetched | A bounded, rate-limited run that respects `robots.txt` produces a reviewable registry diff |
+| I3 Live detection | Real external candidates discovered, matched, scored and stored in a development store | The existing discovery, matching, scoring and evidence stages | Persisted cases that cite their evidence |
+| I4 Dashboard | Selected brand, registry and monitored identities, discovered sites, suspected impersonation with scores, evidence and source URLs, Queue, Cases, summary metrics, trends and timestamps | The PV5-1 snapshot exporter, Queue and case pages | Every number comes from the store; no findings shows zero |
+| I5 Demonstration | The whole slice, end to end | all of the above | One recorded acceptance run on real data |
+
+**Trusted and untrusted sites.** Four groups stay distinct in the registry and on screen:
+
+| Group | How it is recorded | Effect |
+|---|---|---|
+| Verified official site or account | `confirmed`, with who verified it and when | may suppress, only if flagged |
+| Confirmed authorized partner | `third_party` with a `confirmed` relationship | may suppress |
+| Discovered third party that mentions, imitates or may impersonate Isha | a case in the store, **never** a registry entry | evaluated and scored |
+| Unknown or unverified | `candidate` or `legacy-unverified`, or a case with visible unknowns | never suppresses |
+
+Rules for every step:
+
+- Discovery and extraction never add a third-party domain to the official or partner lists.
+  Links found on an official page are candidates, not proof of a relationship.
+- Third party does not mean malicious. Keep the evidence, score the indicators, and separate
+  harmless references from suspected impersonation.
+- The registry stays provisional until the Isha team validates it. Only the organization
+  confirms an entry.
+- No mock or demonstration figures on the dashboard. Zero findings is shown as zero, and
+  missing data as unknown.
+- Scrapling's own fetchers and browser modes are not used: every request goes through the
+  hardened fetcher. Scrapling is a new dependency, so it needs a supply-chain check first.
+
+Open points:
+
+- Discovery finds domains today. Finding social-media **accounts** needs a new source and
+  its own decision; until then the dashboard says accounts are not monitored.
+- Starting live collection (I2 and I3) needs the owner's go-ahead for that run.
+
 ## Known limitations
 
 Carried from the review findings and runbooks:
