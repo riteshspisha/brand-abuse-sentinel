@@ -53,8 +53,8 @@ Requirement IDs such as `R37`, `KTD13`, `AE18` or `U19` in code comments refer t
    approved absolute `-c`, no store variable and the installed code
    (`store/identity.py`, `store/policy.py`). Marked copies elsewhere are refused; every
    store's database files and walked directories must not be links. `sandbox check`,
-   `sandbox selftest`, `sandbox sweep` and `proxy` refuse root. All of this is in the
-   code here and **not yet installed in production**. These are accident controls for
+   `sandbox selftest`, `sandbox sweep` and `proxy` refuse root. All of this is installed
+   in production since 0.2.1 (2026-12-20). These are accident controls for
    the account, not a boundary against it or root; file permissions are the boundary
    between accounts. `run` still refuses to start as the code owner or with rootful
    Docker access on a development store (unless `runtime.allow_developer_account` is
@@ -255,8 +255,8 @@ gated tooling.
   The installed venv's CLI on a host with no anchor refuses every store command
   (`anchor_missing`): develop from the checkout. `brandsentinel store check` runs every
   check without opening a store. Bytecode-write prevention (checked-hash
-  precompilation and `-B` launchers, `scripts/service-account/harden-bytecode.sh`) is in the
-  repository and **not installed in production**. It covers console scripts only and does not
+  precompilation and `-B` launchers, `scripts/service-account/harden-bytecode.sh`) is
+  installed in production since 0.2.1. It covers console scripts only and does not
   make the installation immutable. A command that succeeds tells you nothing about
   whether the account was right.
 - `brandsentinel eval` is an unimplemented stub, and its message still says "planned for M8".

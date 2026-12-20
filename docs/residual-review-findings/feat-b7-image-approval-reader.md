@@ -72,7 +72,7 @@ Both findings concern `src/brandsentinel/store/identity.py`, which this change d
    - The likely effect is a mismatch against the real account name, which fails closed.
 
 - **Severity:** low for both. The anchor is root-owned and written by the owner's procedure.
-- **Status:** found and verified during this unit's reviews (2026-11-22 and 2026-11-23). **Fixed 2026-11-28** (B7 K19 findings 1 and 2, in the repository, not promoted): the anchor is read with a SafeLoader that refuses a repeated key and a YAML merge key (`<<`), and the account must fully match `[a-z_][a-z0-9_-]{0,31}`, so a trailing newline, a block scalar or whitespace is refused (`anchor_unsafe`). Ownership, location, sentinel and key-order checks are unchanged. Tests in `tests/unit/test_store_identity.py`, shown failing first. The store marker still uses `yaml.safe_load`: a duplicate `class:` there can only make a store look production, which is the more restrictive class.
+- **Status:** found and verified during this unit's reviews (2026-11-22 and 2026-11-23). **Fixed 2026-11-28** (B7 K19 findings 1 and 2; in production since 0.2.1): the anchor is read with a SafeLoader that refuses a repeated key and a YAML merge key (`<<`), and the account must fully match `[a-z_][a-z0-9_-]{0,31}`, so a trailing newline, a block scalar or whitespace is refused (`anchor_unsafe`). Ownership, location, sentinel and key-order checks are unchanged. Tests in `tests/unit/test_store_identity.py`, shown failing first. The store marker still uses `yaml.safe_load`: a duplicate `class:` there can only make a store look production, which is the more restrictive class.
 
 ## Verification (development only, 2026-11-22)
 

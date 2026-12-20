@@ -101,9 +101,8 @@ Each job is a fresh container, created with:
 
 #### Image identity
 
-Implemented in the repository for B7 U14 (KTD12, option C); **not released or
-promoted**. Compose starts the proxies through the wrapper
-(`scripts/service-account/compose_gate.py`, B7 U13c, in the repository and not promoted),
+Installed in production since 0.2.1 (B7 U14, KTD12, option C). Compose starts the proxies
+through the wrapper (`scripts/service-account/compose_gate.py`, B7 U13c),
 by the approved and activated ID; the Compose files cannot start them without it. Since
 U13 P-1 (accepted on the developer's host, 2026-12-18):
 - Compose only creates. The wrapper starts exactly the container IDs it has checked
@@ -189,7 +188,7 @@ properties passes.
 | `sandbox selftest`, `sandbox sweep`, `proxy` | **refuse root** (real or effective UID 0, exit 2) before configuration loading or Docker; no other check (`selftest` checks only the runtime) | no |
 | `version`, `match`, `registry validate`, `eval` | none | no |
 
-**The CLI guard** (in the repository, not yet installed in production; see
+**The CLI guard** (installed in production since 0.2.1; see
 [Status](../project/status.md)). All 14 commands marked *yes* in the last column, and
 `store check`, first pass one check. They exit 2, before the configuration is read or
 anything is opened or created, when the effective UID is 0, or when none of `-c`, a
@@ -200,7 +199,7 @@ development store, an explicit source that leaves a relative location (a file wi
 
 #### Production-store enforcement
 
-In the repository, not yet installed in production (B3, plan
+Installed in production since 0.2.1 (B3, plan
 `docs/plans/2026-11-10-001-feat-b3-production-store-enforcement-plan.md`). After the CLI
 guard, a store command reads its configuration once and decides, **before anything under
 the data directory is created, migrated or swept**, whether the store is the production
@@ -272,15 +271,13 @@ boundary against a deliberate service account or root:
 
 The guard and these checks do **not** make a root run safe, and **running a command is
 still not evidence that the account is right**. They run inside the command, after the
-installed CLI has been imported, so on the current production installation a root
-invocation can still write Python bytecode caches into the root-owned code tree, even
-when it is refused.
-[Bytecode-write prevention](../operations/deployment.md#bytecode-write-prevention) closes
-that for console scripts on a new installation. It is implemented and not yet promoted, and
-it is not immutability: root can still change the tree. `version`, `match`,
-`registry validate` and `eval` still run as root. Until these controls are promoted, the
-rule in [Deployment](../operations/deployment.md#production-cli-operations) stays the
-only enforcement in production.
+installed CLI has been imported, so without further protection a root invocation could write
+Python bytecode caches into the root-owned code tree, even when it is refused.
+[Bytecode-write prevention](../operations/deployment.md#bytecode-write-prevention), installed
+in production since 0.2.1, closes that for console scripts. It is not immutability: root can
+still change the tree. `version`, `match`, `registry validate` and `eval` still run as root.
+The rules in [Deployment](../operations/deployment.md#production-cli-operations) still apply
+to every production command.
 
 `sandbox check --strict` must pass with no warnings under the account.
 
@@ -323,13 +320,11 @@ These are known and accepted for the current maturity. They are not hidden defec
   browser sandbox.
 - **Egress is attributable.** Fetches and renders come from the host's network. There is no
   VPN or anonymizing egress and no per-destination rate limit.
-- **Production-store enforcement is not installed.** The anchor, the account and
-  configuration policy, store integrity and the root refusal for Docker and listener
-  commands are in the repository on a development branch, not merged or promoted
-  ([Production-store enforcement](#production-store-enforcement)). Until they are, the
-  installed CLI checks the account only in `run` and `registry collect`, and production
-  CLI use is restricted by procedure. Even then they are accident controls: they do not
-  stop a deliberate service account, root, or code without them.
+- **Production-store enforcement prevents accidents, not attacks.** It is installed in
+  production since 0.2.1 ([Production-store enforcement](#production-store-enforcement)). It
+  does not stop a deliberate service account, root, or code without it. The older
+  installations, which lack it, are kept in a root-only quarantine folder. Rolling back to
+  0.2.0 removes it: production is then unguarded, and no command may use the live store.
 - **No instance lock (SP2).** A concurrent `sandbox sweep`, `sandbox check` or a second
   process of the same instance can remove another process's running job containers. This
   blocks unattended operation (M9).

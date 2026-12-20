@@ -2,7 +2,7 @@
 
 These are the known limits of `scripts/service-account/image_gate.py` and the rewired `load-image.sh`, the second part of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("Image loading and activation", KTD12, invariant I-IMG).
 
-**Status: accepted on the developer's host and merged (#40, 2026-12-18).** Nothing here is installed in production: the installed M8 loader still loads and tags before it verifies. Staging, the load-profile check, approval and activation have run on a scratch rootless daemon, with the root side simulated on scratch paths (2026-12-17). U13c's Compose wrapper ([residual findings](feat-b7-compose-gate.md)) shares this tool's lock and Docker runner (`image_common.py`). U3 and the promotion gates remain.
+**Status: merged (#40, 2026-12-18) and in production since 0.2.1, 2026-12-20** (promotion record: [Status](../project/status.md#promotion-b7-021-2026-12-20)). Staging, the load-profile check, approval and activation ran there once each; `restore` did not. They had run on a scratch rootless daemon on 2026-12-17. U13c's Compose wrapper ([residual findings](feat-b7-compose-gate.md)) shares this tool's lock and Docker runner (`image_common.py`).
 
 ## What it does
 

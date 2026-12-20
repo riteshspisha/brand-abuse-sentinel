@@ -1,6 +1,6 @@
 # Status and maturity
 
-As of **2026-11-09**. This page separates what is implemented from what is accepted in
+As of **2026-12-20**. This page separates what is implemented from what is accepted in
 production, and both from what is only planned. Production facts come from the owner's
 gated operations, whose evidence is kept outside this repository; they are marked
 *operator-reported*.
@@ -27,6 +27,8 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | Static detection, policy, reports, CSV (M5) | yes | yes | yes | no | |
 | Media sandbox and visual matching (M6) | yes | yes | yes | no | **experimental in production**: the reference corpus is empty, so visual matching is inert |
 | Isolated browser and cloaking (M7) | yes | yes | yes | no | |
+| CLI guard, production-store enforcement, bytecode-write prevention (B1–B3) | yes | yes | yes | n/a | the live store has not been opened by this release |
+| Image approval, activation and creation by ID (U13, U14) | yes | yes | yes (proxy running) | n/a | |
 | Analyst render request, render explanations, job telemetry, `--until-idle` (M8) | yes | yes | yes | no | analyst budget 0 in production |
 | Decision models: Kev-0.8B, Laya (U20) | **no** | | | | planned; `eval` is a stub |
 | Labelled evaluation (U21) | **no** | | | | planned; no detection-rate measurement exists |
@@ -47,6 +49,7 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | M6 | media sandbox, reference corpus, visual matching | #9 `358bf40` (2026-10-17) | deployed 2026-10-28 (*operator-reported*) |
 | M7 | isolated browser, triggers, cloaking | #12 `d3949a7`, #13 `d3adbe9` (2026-10-29) | promoted and accepted 2026-10-30 (*operator-reported*) |
 | M8 | `submit --render`, render explanations, job telemetry, `run --until-idle`; version 0.2.0 | #14 `49340fa`, #15 `e40ffcb` (2026-10-31) | promoted 2026-11-05; promotion gates P0–P5 accepted (*operator-reported*) |
+| B7 | security remediation B1–B3, image identity (U14), image loading and activation by ID (U13); version 0.2.1 | #21–#41, `012ccd8` (2026-12-19) | promoted 2026-12-20; gates G1–G10 passed (*operator-reported*) |
 
 !!! note "What 'M8' means"
     The original plan defined M8 as decision models and evaluation (U20, U21). The M8 that
@@ -66,6 +69,8 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | I1 r2 | corrected trial tooling (sudo first, chain probed before any copy) | **not run.** Its snapshot check compared a raw hash that benign host-unit drift (removable media and peripheral state) had changed, so it could not pass its preconditions. Superseded by r3 |
 | I1 r3 (M8) | r2 plus one change: the production snapshot must match the accepted one after setting aside an allowlist of host-volatile units (removable media and peripheral targets). The sudo chain was probed on the host first and passed | **accepted 2026-11-09** within its scope (*operator-reported*; owner acceptance after an independent evidence review). Run exit 0, ended by idle after 11 s; the 12 criteria pass. The two due rechecks were promoted to pending jobs and nothing else changed in the copy. The live store, the recovery point and the production snapshot stayed unchanged |
 
+| B7 G3 (0.2.1) | `store check`, `status` and `cases list` on an isolated **copy** of the pre-B7 recovery point, as an identity with no access to the live store | **passed 2026-12-20** (*operator-reported*). No row of the copy changed; the live store and the recovery point stayed unchanged |
+
 **What I1 does not show:** any stage execution (enrichment, fetch, media, browser), any
 network egress, discovery, a run on the live store or under supervision, or behaviour
 over more than seconds.
@@ -84,58 +89,51 @@ and Python bytecode in the code tree.
 installation tree returned to its accepted listing. On 2026-11-08 production was verified
 to be in its accepted M8 state. Forensic copies are retained.
 
-**Preventive controls.** The CLI guard, which refuses root and a missing configuration
-source in every store-opening command, is implemented and **not yet promoted**: production
-still runs without it. These are still open, as the first work items on the
-[Roadmap](roadmap.md):
+**Preventive controls.** Installed in production since 0.2.1 (next section):
 
-- bytecode-write prevention (precompiled bytecode and `-B` launchers, so a root run of a console script does not write bytecode into the code tree): merged, **not promoted**, and not installation immutability;
-- production-store enforcement (the anchor, the store marker, the account and approved-configuration policy, store integrity, root refusal for Docker and listener commands, `store check`): merged (#23), **not promoted**.
+- the CLI guard, which refuses root and a missing configuration source in every
+  store-opening command;
+- bytecode-write prevention (precompiled bytecode and `-B` launchers, so a root run of a
+  console script does not write bytecode into the code tree), which is not installation
+  immutability;
+- production-store enforcement (the anchor, the store marker, the account and
+  approved-configuration policy, store integrity, root refusal for Docker and listener
+  commands, `store check`).
 
-All three are in version 0.2.1, the release candidate for their promotion (backlog item B7,
-[plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md)). 0.2.1 has not been
-built, installed or promoted; production runs 0.2.0.
+## Promotion B7 (0.2.1), 2026-12-20
 
-B7 also adds runtime image identity (U14): containers are created by the image ID resolved
-once per run and, where enforced, only by the root-approved ID, with the proxy checked by
-its container ([security model](../concepts/security.md#image-identity)). It is
-implemented (merged as #37, 2026-11-25) and development-tested: its Docker gate (SP3) failed
-on 2026-11-25 on a pre-existing lab-mode DNS lookup, since fixed, and then passed on the
-integration commit (622 passed, 0 skipped). It is not promoted: release acceptance (U3) and production acceptance
-(G8) take their own evidence. Compose starts by ID came with U13 (below).
+*Operator-reported.* Stage reached: **Production promoted**, not **Operationally validated**
+([stages](https://github.com/riteshspisha/brand-abuse-sentinel/blob/main/AGENTS.md#7-definition-of-done)).
 
-U13, image loading and activation by ID, is implemented (merged as #40, 2026-12-18) and
-development-tested. Its developer-host acceptance is complete; it is **not installed or
-promoted**, and nothing has run under the service account. It has these parts:
-- the G1 stream filter (`scripts/service-account/stream_filter.py`), through which
-  `load-image.sh` stages an image
-  ([residual findings](../residual-review-findings/feat-b7-g1-stream-filter.md)). It stays a
-  proposed control until U3's dry run on the release stream;
-- approval and activation by image ID (`scripts/service-account/image_gate.py`)
-  ([residual findings](../residual-review-findings/feat-b7-image-gate.md));
-- the Compose wrapper (`scripts/service-account/compose_gate.py`), which lets Compose only
-  create and starts verified container IDs, the proxies only on the approved and activated
-  image. On enforced starts and `recover`, every process it starts holds the image lock, and
-  the next start recovers after an abnormal end. It is an accident control within the account, and its
-  post-start check is detection, not prevention
-  ([residual findings](../residual-review-findings/feat-b7-compose-gate.md),
-  [U13 P-1](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md));
-- an image build that takes its Ubuntu packages, Python wheels and base image only from
-  verified local inputs ([Build inputs](../runbooks/sandbox.md#build-inputs)).
+| Question | Answer |
+|---|---|
+| Is 0.2.1 installed in production? | yes: commit `012ccd8`, gates G1–G10 passed |
+| Does the production egress proxy run the 0.2.1 image? | yes |
+| Was a new recovery point created and verified? | yes, with the store marker |
+| Was a restore from it tested? | **no** ([Recovery](../operations/deployment.md#recovery)) |
+| Is live detection validated on 0.2.1? | **not yet**: this release has not opened the live store or run a collection |
 
-The evidence is from scratch rootless daemons on the developer's host:
-- an integrated run on 2026-12-17: offline image build, 114 of 114 filter cases, staging to
-  activation, and the Compose wrapper. Its kill trials left residuals that the owner accepted;
-- SP3 on 2026-12-18 on the accepted candidate, whose tree is the merged one: `docker or
-  security` 630 passed and `lab` 73 passed, 0 skipped.
+What the gates showed:
 
-The release commit is not frozen, and U3 (the release build, with its own SP3 run) has not
-started. The G8 rollback start and restart behaviour under the production daemon have not been
-exercised.
+- **Installation:** every file equals the rehearsed build. The image was staged without a
+  name, checked, approved by its ID and only then activated.
+- **Refusals:** the six refusal cases run in production were each refused with the expected
+  check names. Refusal of root was tested only on the developer's host.
+- **Validation under the service account:** `docker or security` 630 passed, 0 failed,
+  0 errors, 0 skipped; `sandbox check --strict` and both self-tests passed. All 125
+  containers created during the promotion used the approved image.
+- **Data:** the only change in the data directory is the store marker.
+- **Older installations:** moved into a root-only quarantine folder and kept for rollback.
 
-Until all of them ship, the
-[production CLI rules](../operations/deployment.md#production-cli-operations) are
-procedural.
+Not shown in production: a rollback, a restart of the account's daemon with this image, and
+any network-facing stage on real targets. Rolling back to 0.2.0 removes the controls above.
+
+Accepted limits are on the [findings pages](../residual-review-findings/feat-b7-image-gate.md)
+of each part; the design is in the
+[B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md).
+
+The [production CLI rules](../operations/deployment.md#production-cli-operations) still apply:
+the installed controls prevent accidents and grant no permission.
 
 **Pending owner decision.** Two rechecks of the live store's only case are due. They must not be carried out without a separate owner decision. The first
 live `run` with enrichment on will carry them out and contact that case's host.
@@ -145,11 +143,9 @@ live `run` with enrichment on will carry them out and contact that case's host.
 - BrandSentinel has not run live collection unattended, and has no soak result.
 - No real-world detection accuracy has been measured.
 - No advisory model is integrated.
-- Production does not enforce the service account for every command: only `run` and
-  `registry collect` check it there. Production-store enforcement
-  ([security model](../concepts/security.md#production-store-enforcement)) is merged,
-  not installed, and the guard against root and a missing configuration is not
-  installed in production either.
-- No network-facing stage has been trialled in production after the M8 promotion.
+- Version 0.2.1 has not opened the live store.
+- No restore from the current recovery point has been tested.
+- No network-facing stage has been trialled in production after the M8 promotion. G8's
+  sandbox tests used test targets, not suspect sites.
 - The production Brand Registry has no maintainer-confirmed official domains, payees or
   reference assets.

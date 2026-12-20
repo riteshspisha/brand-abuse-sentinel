@@ -10,7 +10,7 @@ These are the known limits of `scripts/service-account/compose_gate.py`, the thi
 
 The table below describes U13c as reviewed.
 
-**Status: accepted on the developer's host and merged (#40, 2026-12-18); not installed in production.** The wrapper, as corrected by U13 P-1, and the Compose files have run on real rootless daemons ([results](fix-b7-u13-compose-lock-and-start.md#real-daemon-results-2026-12-18)). U3 and the promotion gates remain.
+**Status: merged (#40, 2026-12-18) and in production since 0.2.1, 2026-12-20** (promotion record: [Status](../project/status.md#promotion-b7-021-2026-12-20)). The wrapper, as corrected by U13 P-1, and the Compose files have run on real rootless daemons ([results](fix-b7-u13-compose-lock-and-start.md#real-daemon-results-2026-12-18)).
 
 ## What it does
 
