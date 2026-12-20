@@ -31,8 +31,10 @@ Owner priority, set 2026-12-19. **In progress**, on a local branch: the tools fo
 run read the home page and the handles page and proposed 148 social accounts as unverified
 candidates, kept outside the repository for review. The owner approved them the same day as
 the **provisional development registry**; every entry stays an unverified candidate. The
-[bounded sweep](../development/bounded-sweep.md) for I3 ran once, DNS only, and left 50 names
-waiting for enrichment. No site was contacted and nothing is scored, so I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
+[bounded sweep](../development/bounded-sweep.md) for I3 ran once, DNS only, and found 50 names.
+One approved [scoped run](../development/bounded-sweep.md#the-first-scoped-run) then looked at 15 of
+them, and the Overview, Queue and case pages show the result from a development snapshot. Some of
+those scores mislead and no analyst has reviewed a case, so I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
 tracks 5 and 6 of the [roadmap alignment](../plans/2026-10-31-001-roadmap-alignment.md).
 
 **Goal:** one complete vertical slice on real data. Isha official website -> provisional

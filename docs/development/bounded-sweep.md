@@ -82,6 +82,17 @@ The certificate is taken from the page request's handshake, not from a connectio
 page is requested per case, links are not followed, and a suspect site could otherwise hide
 itself by asking not to be looked at.
 
+### The first scoped run
+
+One approved run on 2026-12-20 looked at 15 names within every budget and left the other 35
+jobs alone. No case is confirmed as abuse. It also showed where the scores mislead:
+
+- A web filter on the local network answered for four sites, and its page was scored as the
+  site's own (`benign_related`). Those sites are unknown. Run this from an unfiltered network.
+- A "domain for sale" page that names the brand scores as impersonation, up to P1.
+- An unrelated business that uses the same words as a brand scores as impersonation.
+- "Not an official site of" is not recognized as a disclaimer.
+
 ## Tests
 
 `tests/unit/test_sweep_plan.py` runs offline with a recording fake lookup: which names are
