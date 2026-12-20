@@ -13,7 +13,7 @@ import json
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Literal
 
@@ -35,6 +35,8 @@ _NEXT_JOB_SQL = (
     " AND (:limit IS NULL OR j.group_key IS NULL OR ("
     "  SELECT COUNT(*) FROM jobs r WHERE r.stage = j.stage AND r.group_key = j.group_key"
     "  AND r.status = 'running' AND r.lease_expires_at > :now) < :limit)"
+    " AND (:cases IS NULL OR json_extract(j.payload_json, '$.case_id')"
+    "  IN (SELECT value FROM json_each(:cases)))"
     " ORDER BY CASE j.queue_class WHEN 'strong' THEN 0 ELSE 1 END,"
     " COALESCE(g.last_claimed_at, 0), j.available_at, j.id LIMIT 1"
 )
@@ -145,15 +147,19 @@ class JobQueue:
         lease_seconds: float,
         *,
         per_group_limit: int | None = None,
+        case_ids: Collection[int] | None = None,
     ) -> Job | None:
-        """Lease the next runnable job for `stage`, or return None."""
+        """Lease the next runnable job for `stage`, or return None. With `case_ids`, only
+        jobs of those cases exist as far as this claim is concerned (pipeline.scope)."""
+        cases = None if case_ids is None else json.dumps(sorted(case_ids))
         with transaction(self._conn):
             # Read the clock after acquiring the write lock, so time spent waiting
             # on a busy database does not shorten the lease.
             now = self._clock()
             while True:
                 row = self._conn.execute(
-                    _NEXT_JOB_SQL, {"stage": stage, "now": now, "limit": per_group_limit}
+                    _NEXT_JOB_SQL,
+                    {"stage": stage, "now": now, "limit": per_group_limit, "cases": cases},
                 ).fetchone()
                 if row is None:
                     return None

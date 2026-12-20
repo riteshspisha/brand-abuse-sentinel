@@ -373,6 +373,13 @@ def run(
             " Needs CertStream and dnstwist off; --duration still bounds the run.",
         ),
     ] = False,
+    scope: Annotated[
+        Path | None,
+        typer.Option(help="Run only the approved cases in this file, once, then stop."),
+    ] = None,
+    scope_sha256: Annotated[
+        str | None, typer.Option("--scope-sha256", help="The sha256 of the approved scope.")
+    ] = None,
     log_level: Annotated[str, typer.Option(help="Log level.")] = "INFO",
 ) -> None:
     """Run discovery (CertStream, dnstwist) and the pipeline until interrupted."""
@@ -388,6 +395,7 @@ def run(
             err=True,
         )
         raise typer.Exit(2)
+    approved = _load_scope(ctx, config, scope, scope_sha256, certstream_on or dnstwist_on)
     account = check_account(config)
     for c in account.failures:
         typer.echo(f"refusing to start: {c.name}: {escape_terminal(c.detail)}", err=True)
@@ -407,6 +415,9 @@ def run(
             loop.add_signal_handler(sig, stop.set)
         if duration is not None:
             loop.call_later(duration, stop.set)
+        if approved is not None:
+            await _run_scope(store, registry, approved, stop)
+            return
         await run_service(
             store,
             registry,
@@ -422,6 +433,48 @@ def run(
         asyncio.run(main())
     finally:
         store.close()
+
+
+def _load_scope(ctx, config: Config, path: Path | None, sha256: str | None, discovery: bool):
+    """The approved scope of `run --scope`, or None; exits 2 before the store is opened."""
+    from brandsentinel.pipeline import scope
+
+    if path is None and sha256 is None:
+        return None
+    config_path = ctx.obj.get("config_path")
+    if path is None or sha256 is None or config_path is None or discovery:
+        typer.echo("--scope needs --scope-sha256, -c and both discovery sources off", err=True)
+        raise typer.Exit(2)
+    try:
+        return scope.load_scope(path, sha256, config, config_path)
+    except scope.ScopeError as e:
+        typer.echo(f"refusing the scope: {escape_terminal(str(e))}", err=True)
+        raise typer.Exit(2) from e
+
+
+async def _run_scope(store, registry: Registry, approved, stop: asyncio.Event) -> None:
+    """Run the scope to its end, or until `stop` (a signal or --duration)."""
+    from brandsentinel.pipeline import scope
+
+    stages = scope.build(store, registry, approved)
+    work = asyncio.create_task(scope.run_scope(store, stages))
+    stopped = asyncio.create_task(stop.wait())
+    await asyncio.wait({work, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    stopped.cancel()
+    cut_short = not work.done()
+    work.cancel()
+    try:
+        await work
+    except asyncio.CancelledError:
+        pass
+    except scope.ScopeError as e:
+        typer.echo(f"refusing the scope: {escape_terminal(str(e))}", err=True)
+        raise typer.Exit(2) from e
+    finally:
+        typer.echo(scope.summary(stages))
+    if cut_short:
+        typer.echo("stopped before the end", err=True)
+        raise typer.Exit(1)
 
 
 def _render_request_line(req, now: float) -> str:

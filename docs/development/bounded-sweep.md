@@ -53,16 +53,39 @@ Ten failed lookups in a row stop the sweep; the rest are counted as not checked.
 names are registered than the plan's `max_registered`, the run is `too_large`, the names are
 kept in the run row and **no case is opened**.
 
-## 3. Look at the registered names
+## 3. Look at chosen names
 
-`run --no-certstream --no-dnstwist --until-idle` enriches and fetches the open cases with the
-usual [pipeline](../concepts/pipeline.md) and its network policy. This contacts RDAP services
-and the sites themselves. The site's `robots.txt` is not read: one page is requested per
-case, links are not followed, and a suspect site could otherwise hide itself by asking not to
-be looked at.
+A plain `run` would work through every open case. To look at some of them, a person approves a
+scope file, and one run does exactly that:
+
+```sh
+brandsentinel -c /abs/config.yaml run --no-certstream --no-dnstwist \
+    --scope /abs/scope.json --scope-sha256 HEX
+```
+
+The scope (`pipeline/scope.py`) lists at most 15 names: `sites` get DNS, RDAP and one page
+request; `registration_only` names get DNS and RDAP and never a fetch job. It also holds the
+budgets and the sha256 of the configuration, registry and policy files, and is refused if any
+of them changed. The configuration must have no sandbox, media, browser, rechecks or retries.
+
+| Enforced | How |
+|---|---|
+| Other cases do not run | jobs are claimed by case, and the handler checks the stored name again |
+| Other hosts are not contacted | each hop is checked against the exact names before DNS. `www.` is another host. The refused redirect is recorded |
+| RDAP stays on the approved names | the request must be `https` and about an approved name, redirects included |
+| DNS stays on the approved names | those names and the RDAP servers in use, nothing else |
+| Budgets are hard | page requests, TLS handshakes to sites, RDAP requests and DNS queries are counted before they are made |
+| One attempt | each case must be waiting for its first and only attempt, so a second run is refused |
+
+The certificate is taken from the page request's handshake, not from a connection of its own.
+`netguard` and the fetcher work as always under this. The site's `robots.txt` is not read: one
+page is requested per case, links are not followed, and a suspect site could otherwise hide
+itself by asking not to be looked at.
 
 ## Tests
 
 `tests/unit/test_sweep_plan.py` runs offline with a recording fake lookup: which names are
 queried and how far apart, each refusal, failed controls, unresolved names, the stop after
 repeated failures, and the cap.
+`tests/integration/test_scope.py` runs scoped enrichment against the local harness: other
+jobs, off-scope and private redirects, each budget, altered files and a second run.

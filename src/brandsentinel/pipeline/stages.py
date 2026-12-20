@@ -224,6 +224,8 @@ class AnalysisStages:
         )
         self.scorer = CaseScorer(store.conn, registry, Policy.load(analysis.policy), clock=clock)
         self.offline_enrich = not self.config.enrich.enabled
+        # Enrichment sources to run (None: every registered one); pipeline.scope narrows it.
+        self.sources: list[str] | None = None
         # Whether media analysis may run at all (M6); run_service narrows it to
         # the effective sandbox setting. Decisions are recorded either way.
         self.media_enabled = self.config.media.enabled and self.config.sandbox.enabled
@@ -347,7 +349,7 @@ class AnalysisStages:
         case = self._case(case_id)
         if case is None or case.status != "open" or self._done(case_id, ENRICH, rnd):
             return
-        sources = OFFLINE_SOURCES if self.offline_enrich else None
+        sources = OFFLINE_SOURCES if self.offline_enrich else self.sources
         ctx = self.context(case.host, case.registrable_domain or "")
         observations = await run_sources(ctx, sources)
         errors = sorted(o.source for o in observations if o.name.endswith("_error"))

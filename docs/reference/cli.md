@@ -220,6 +220,8 @@ Run discovery (CertStream, dnstwist) and the pipeline until interrupted.
 | `--fetch` / `--no-fetch` | flag | Run the hardened static fetch (config default). |
 | `--duration` | option (float) | Stop after this many seconds (default: run forever). |
 | `--until-idle` | flag | Also stop once no work is left (rechecks not yet due stay queued). Needs CertStream and dnstwist off; --duration still bounds the run. |
+| `--scope` | option (path) | Run only the approved cases in this file, once, then stop. |
+| `--scope-sha256` | option (str) | The sha256 of the approved scope. |
 | `--log-level` | option (str), default `INFO` | Log level. |
 
 
