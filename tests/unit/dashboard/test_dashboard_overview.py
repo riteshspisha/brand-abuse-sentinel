@@ -241,3 +241,34 @@ def test_an_invalid_registry_file_refuses_the_export(tmp_path):
     with pytest.raises(X.ExportError) as e:
         X.provenance(REPO / "config" / "policy.yaml", bad, None)
     assert (e.value.code, e.value.exit_code) == ("export_registry_invalid", 52)
+
+
+def test_a_lookalike_that_only_exists_is_not_counted_as_impersonation(published):
+    store, *_, root, _ = published
+    o = overview(root)
+    external = [f for f in o.facts if f.relation == "external" and f.state == "scored"]
+    assert sum(n for *_, n in o.stages) == len(external)
+    for f in external:
+        bundle, result = (
+            json.loads(v)
+            for v in store.conn.execute(
+                "SELECT s.bundle_json, s.result_json FROM cases c JOIN scores s"
+                " ON s.id = c.score_id WHERE c.id = ?", (f.case_id,),
+            ).fetchone()
+        )  # fmt: skip
+        if f.row.verdict != "abusive":
+            assert (f.stage == "abuse") == any(r["kind"] == "abuse" for r in result["reasons"])
+            if f.stage != "abuse":
+                assert (f.stage == "page") == bool(bundle["http"]["body_sha256"])
+    assert "A similar name is not a finding." in visible(R.render_overview(o))
+
+
+@pytest.mark.parametrize(
+    "body,abuse,verdict,stage",
+    [
+        (None, 0, None, "name"), ("ab", 0, None, "page"), ("ab", 50, None, "abuse"),
+        ("ab", 50, "benign", "abuse"), (None, 0, "abusive", "confirmed"),
+    ],
+)  # fmt: skip
+def test_evidence_stages(body, abuse, verdict, stage):
+    assert O._stage(body, abuse, verdict) == stage

@@ -32,12 +32,22 @@
   {% if served and not o.selected %}<p class="note">A priority link opens the Queue, which also lists cases on registry domains.</p>{% endif %}
 </section>
 
+<section aria-labelledby="h-stage">
+  <h2 id="h-stage" class="eyebrow">How far the evidence goes</h2>
+  <dl class="kv">
+    {% for word, means, n in o.stages %}
+    <dt>{{ word }}</dt><dd>{{ n }} <span class="note">· {{ means }}</span></dd>
+    {% endfor %}
+  </dl>
+  <p class="note">Scored external discoveries, each counted once. A similar name is not a finding.</p>
+</section>
+
 <section aria-labelledby="h-top">
   <h2 id="h-top" class="eyebrow">Highest-ranked external discoveries</h2>
   {% if o.top %}
   <div class="region" role="region" aria-label="Highest-ranked external discoveries" tabindex="0">
   <table class="grid">
-    <caption>Suspected impersonation to review first. Open a case for its evidence.</caption>
+    <caption>To review first. A priority is not a finding: open a case for its evidence.</caption>
     <thead><tr><th scope="col">Case</th><th scope="col">Name</th><th scope="col">Priority</th><th scope="col" class="num">Score</th><th scope="col">Category</th><th scope="col">Sources</th><th scope="col">First seen</th><th scope="col">Analyst verdict</th></tr></thead>
     <tbody>
     {% for r in o.top %}

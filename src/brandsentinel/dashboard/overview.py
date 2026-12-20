@@ -6,7 +6,8 @@ missing data: a source that never ran has no row, and zero findings is shown as 
 Four groups stay distinct (docs/project/roadmap.md, PV5-ISHA): a case on a confirmed
 official domain, on a confirmed partner domain, on a registry domain nobody has confirmed,
 and an external discovery. Only the last is ranked here as possible impersonation, and a
-rank is not a finding of fraud.
+rank is not a finding of fraud. `STAGES` says how far the evidence for each external
+discovery goes, so that a lookalike that merely exists is never read as impersonation.
 
 The model is built once per snapshot; `select` then narrows it to one brand.
 """
@@ -49,6 +50,15 @@ RELATIONS = (
 )
 
 
+# How far the evidence goes. Each external case is counted once, at its furthest step.
+STAGES = (
+    ("name", "Name exists, no page read", "A similar name. What it serves is unknown."),
+    ("page", "Page read, no abuse evidence seen", "Not proof of benign use: see its known gaps."),
+    ("abuse", "Abuse evidence recorded", "A rule found evidence. Suspected, not confirmed."),
+    ("confirmed", "Labelled abusive by an analyst", "A person's verdict."),
+)
+
+
 @dataclass(frozen=True)
 class CaseFact:
     """One case, reduced to what the Overview counts."""
@@ -59,6 +69,7 @@ class CaseFact:
     day: str  # UTC date the name was first seen
     state: str  # scored | unscored | unreadable
     row: QueueRow | None
+    stage: str = "name"  # a key of STAGES
 
 
 @dataclass(frozen=True)
@@ -142,6 +153,7 @@ class Overview:
     unreadable: int = 0
     no_verdict: int = 0
     relations: tuple[tuple[str, str, int], ...] = ()
+    stages: tuple[tuple[str, str, int], ...] = ()
     top: tuple[QueueRow, ...] = ()
     trend: tuple[Day, ...] = ()
 
@@ -187,6 +199,14 @@ def _hit_brands(text: str | None) -> set[str]:
     return {h["brand"] for h in hits if isinstance(h, dict) and isinstance(h.get("brand"), str)}
 
 
+def _stage(body: object, abuse: object, verdict: str | None) -> str:
+    if verdict == "abusive":
+        return "confirmed"
+    if abuse:
+        return "abuse"
+    return "page" if body else "name"
+
+
 def _day(ts: float) -> str:
     try:
         return datetime.fromtimestamp(ts, UTC).date().isoformat()
@@ -215,18 +235,21 @@ def build(snap: Snapshot, queue: QueueView) -> Overview:
         "SELECT c.id, k.name, k.first_seen, c.score_id FROM cases c"
         " JOIN candidates k ON k.id = c.candidate_id ORDER BY c.id"
     ).fetchall():
-        hits = None
+        hits = body = abuse = None
         if case_id in scored:  # a readable row: its bundle parsed when the snapshot opened
-            hits = conn.execute(
-                "SELECT json_extract(bundle_json, '$.discovery.hits') FROM scores WHERE id = ?",
+            hits, body, abuse = conn.execute(
+                "SELECT json_extract(bundle_json, '$.discovery.hits'),"
+                " json_extract(bundle_json, '$.http.body_sha256'),"
+                " json_extract(result_json, '$.abuse_points') FROM scores WHERE id = ?",
                 (score_id,),
-            ).fetchone()[0]
+            ).fetchone()
         relation, owner = _relation(host, domains)
         brands = (_hit_brands(hits) | {owner}) & known
         row = scored.get(case_id) or unscored.get(case_id)
         state = "scored" if case_id in scored else "unscored" if row else "unreadable"
+        stage = _stage(body, abuse, row.verdict if row else None)
         facts.append(
-            CaseFact(case_id, relation, tuple(sorted(brands)), _day(first_seen), state, row)
+            CaseFact(case_id, relation, tuple(sorted(brands)), _day(first_seen), state, row, stage)
         )
 
     urgent = {V.PRIORITY_WORDS["P1"], V.PRIORITY_WORDS["P2"]}
@@ -358,6 +381,10 @@ def select(base: Overview, brand: str, *, created_at: float) -> Overview:
         no_verdict=sum(f.state == "scored" and f.row.verdict is None for f in external),
         relations=tuple(
             (word, means, sum(f.relation == key for f in facts)) for key, word, means in RELATIONS
+        ),
+        stages=tuple(
+            (word, means, sum(f.stage == key and f.state == "scored" for f in external))
+            for key, word, means in STAGES
         ),
         top=tuple([r for r in order if r.priority != idle][:TOP_CASES]),
         trend=tuple(Day(d, by_day.get(d, 0), bar(by_day.get(d, 0))) for d in days),

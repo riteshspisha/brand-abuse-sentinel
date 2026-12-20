@@ -176,6 +176,10 @@ same account owns the store. There is no signature until snapshots leave the hos
 - **Overview:** every number is counted from the snapshot.
   - External discoveries by priority, how many are not scored yet, and how many have no
     analyst verdict; then the ten highest-ranked ones.
+  - How far the evidence goes, each scored external discovery counted once: the name
+    exists but no page was read, a page was read without abuse evidence, a rule recorded
+    abuse evidence, or an analyst labelled it abusive. Only the last two speak of
+    impersonation, and only the last is confirmed by a person.
   - Every case in one of four groups: external, on an unverified registry domain, on a
     confirmed partner domain, on a confirmed official domain. Only external discoveries are
     ranked as suspected impersonation. A partner entry covers its exact host only.
