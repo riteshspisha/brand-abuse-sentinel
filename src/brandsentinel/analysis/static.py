@@ -17,7 +17,6 @@ Facts only: nothing here decides whether a page is abusive.
 """
 
 import re
-from urllib.parse import urlsplit
 
 from brandsentinel.analysis import (
     HTML_TYPES,
@@ -29,6 +28,7 @@ from brandsentinel.analysis import (
     node_text,
     register,
     registrable_of,
+    scheme_of,
 )
 from brandsentinel.analysis.association import brands_in
 from brandsentinel.matching.normalize import skeleton_of
@@ -222,7 +222,7 @@ def forms(page: Page) -> list[dict]:
             if index not in keep:
                 continue
             raw_action = (f.attributes.get("action") or "").strip()
-            scheme = urlsplit(raw_action).scheme.lower() if raw_action else ""
+            scheme = scheme_of(raw_action) or ""
             action = page.url if not raw_action else absolute(page.base, raw_action)
             action_host = _host(action)
             action_rd = _rd(action_host)
@@ -281,7 +281,7 @@ def _links(page: Page) -> dict:
     anchors = page.tree.css("a[href]")
     for n in anchors[:MAX_LINKS_SCANNED]:
         href = (n.attributes.get("href") or "").strip()
-        scheme = urlsplit(href).scheme.lower() if ":" in href else ""
+        scheme = scheme_of(href)
         if scheme in _LINK_SCHEMES:
             schemes[scheme] = schemes.get(scheme, 0) + 1
             continue

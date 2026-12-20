@@ -26,6 +26,27 @@ def kinds(html: str) -> tuple[set, set]:
     return {c["kind"] for c in v["claims"]}, {c["kind"] for c in v["disclaimers"]}
 
 
+# --- malformed URLs ----------------------------------------------------------------
+
+
+def test_a_malformed_url_does_not_hide_the_rest_of_the_page():
+    # `urlsplit` raises on these. One such link, form action or image used to abort the
+    # whole extractor, and the password form beside it was lost.
+    cut = "http://" + "a" * 2035 + "@[::1]/x.png"  # the 2048-character cap splits the brackets
+    for bad in ("http://[", "//[x", "http://[not-an-address]/", cut):
+        html = (
+            f'<base href="{bad}"><a href="{bad}">x</a><img src="{bad}">'
+            f'<meta property="og:image" content="{bad}"><link rel="icon" href="{bad}">'
+            f'<meta http-equiv="refresh" content="0; url={bad}"><form action="{bad}"></form>'
+            f'<script>location.href = "{bad}"</script>'
+            '<form action="https://collect.test/p"><input type="password" name="pw"></form>'
+        )
+        results = run_extractors(html.encode(), "text/html", "utf-8", "https://phish.test/")
+        assert {r.extractor.name: r.error for r in results if r.error} == {}, bad
+        (content,) = [r.value for r in results if r.extractor.name == "page_content"]
+        assert content["credential"]["cross_origin_credential_forms"] == [1]
+
+
 # --- association claims --------------------------------------------------------------
 
 
