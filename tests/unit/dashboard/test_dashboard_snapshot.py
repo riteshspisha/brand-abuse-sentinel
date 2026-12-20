@@ -96,6 +96,7 @@ def test_the_snapshot_connection_refuses_writes_attach_and_pragmas(published):
 def test_the_phase2_allowlist_is_exactly_what_the_readers_use(published):
     """Record every authorizer callback while the readers run; none may be denied, and the
     allowlist holds nothing they do not use."""
+    from brandsentinel.dashboard import overview
     from brandsentinel.dashboard.views import case_ids, case_view, queue_view
 
     *_, root, _ = published
@@ -108,7 +109,9 @@ def test_the_phase2_allowlist_is_exactly_what_the_readers_use(published):
             return result
 
         snap.conn.set_authorizer(recording)
-        for case_id in case_ids(queue_view(snap)):
+        queue = queue_view(snap)
+        overview.build(snap, queue)
+        for case_id in case_ids(queue):
             case_view(snap, case_id)
     assert not [s for s in seen if s[3] != sqlite3.SQLITE_OK]
     reads = {a1 for action, a1, _, _ in seen if action == sqlite3.SQLITE_READ}
@@ -389,7 +392,7 @@ def test_another_schema_version_is_refused(published, version):
 
 def test_a_manifest_schema_version_that_differs_from_the_database_is_refused(published):
     *_, root, snapshot_dir = published
-    rewrite_manifest(snapshot_dir, lambda m: m["source"].update(dashboard_schema_version=2))
+    rewrite_manifest(snapshot_dir, lambda m: m["source"].update(dashboard_schema_version=1))
     refused(root, "snapshot_schema_unsupported")
 
 
@@ -436,7 +439,7 @@ def refused_any(root):
 
 
 def test_the_structure_constant_equals_the_ddl_and_is_a_subset_of_schema_v5(tmp_path):
-    from brandsentinel.dashboard import schema_dashboard_v1 as D
+    from brandsentinel.dashboard import schema_dashboard_v2 as D
     from brandsentinel.store.db import migrate
 
     c = sqlite3.connect(":memory:", isolation_level=None)

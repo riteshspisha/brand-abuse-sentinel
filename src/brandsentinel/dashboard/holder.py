@@ -11,7 +11,7 @@ If the newest published snapshot is refused, the last valid one keeps serving, a
 With no valid snapshot, `current` is None and every page shows the named error.
 
 Peak memory is two snapshots during a refresh (about 2.5x each, measured in PV5-0), plus
-the Queue view built once per snapshot (bounded by `max_cases`).
+the Queue and Overview models built once per snapshot (bounded by `max_cases`).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from brandsentinel.dashboard import overview
 from brandsentinel.dashboard.config import DashboardConfig
 from brandsentinel.dashboard.snapshot import SNAPSHOT_ID, Snapshot, SnapshotError, open_snapshot
 from brandsentinel.dashboard.views import QueueView, queue_view
@@ -30,6 +31,7 @@ from brandsentinel.dashboard.views import QueueView, queue_view
 class Loaded:
     snapshot: Snapshot
     queue: QueueView  # built once: the snapshot never changes
+    overview: overview.Overview
 
     @property
     def snapshot_id(self) -> str:
@@ -84,7 +86,8 @@ class SnapshotHolder:
                     self.error = e.code
                 return False
             try:
-                loaded = Loaded(snap, queue_view(snap))
+                queue = queue_view(snap)
+                loaded = Loaded(snap, queue, overview.build(snap, queue))
             except Exception:  # a view that cannot be built: refuse the snapshot
                 with contextlib.suppress(Exception):
                     snap.close()

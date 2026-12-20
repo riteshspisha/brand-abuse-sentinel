@@ -172,6 +172,17 @@ time { white-space: nowrap; }
   .mk-solid { background: CanvasText; }
 }
 
+/* Overview (PV5-ISHA I4). */
+.tiles { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.5rem 0; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 1rem; min-width: 6rem; }
+.tile dt { color: var(--text-2); }
+.tile dd { margin: 0; font-size: 1.5rem; font-weight: 600; }
+.region + .region { margin-top: 1rem; }
+.region.tall { max-height: 32rem; overflow: auto; }
+.trend { width: auto; }
+.day { white-space: nowrap; }
+.bar { color: var(--text-3); white-space: nowrap; }
+
 /* Served dashboard (PV5-1): filters, pager, attention banner, sign-in. */
 .filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: end; margin: 0.75rem 0; }
 .filters label, .login label { display: flex; flex-direction: column; gap: 0.25rem; color: var(--text-2); }

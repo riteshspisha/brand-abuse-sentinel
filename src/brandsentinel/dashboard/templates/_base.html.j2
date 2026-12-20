@@ -25,6 +25,7 @@
 <nav class="rail" aria-label="Sections">
   <p class="rail-group">Work</p>
   <ul>
+    <li><a href="{{ links.overview() }}"{% block nav_overview %}{% endblock %}>Overview</a></li>
     <li><a href="{{ links.queue() }}"{% block nav_queue %}{% endblock %}>Queue</a></li>
   </ul>
   <p class="rail-group">Not built yet</p>

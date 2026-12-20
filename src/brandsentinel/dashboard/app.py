@@ -1,4 +1,4 @@
-"""The served dashboard (PV5-1): Queue and case pages over the snapshot holder.
+"""The served dashboard (PV5-1): Overview, Queue and case pages over the snapshot holder.
 
 Read-only. Every route is GET/HEAD except `POST /login`, which changes only sign-in
 state. A pure ASGI guard runs before any route and on every response: method allowlist,
@@ -19,6 +19,7 @@ from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
+from brandsentinel.dashboard import overview as O
 from brandsentinel.dashboard import render as R
 from brandsentinel.dashboard.config import DashboardConfig
 from brandsentinel.dashboard.holder import SnapshotHolder
@@ -188,6 +189,21 @@ def build_app(
         )
         return response
 
+    async def overview(request: Request):
+        params = QueryParams(request.url.query)
+        brand = params.get("brand", "")
+        with holder.lock:
+            cur = holder.current
+            if cur is None:
+                return no_snapshot()
+            base, created = cur.overview, cur.snapshot.manifest.created_at
+            attention = holder.attention()
+        one = len(params.getlist("brand")) <= 1 and not set(params) - {"brand"}
+        if not one or (brand and brand not in base.brand_ids):
+            return page(R.render_error("snapshot_open_failed", LINKS), 400)
+        view = O.select(base, brand, created_at=created)
+        return page(R.render_overview(view, LINKS, attention=attention))
+
     async def case(request: Request):
         case_id = request.path_params["case_id"]
         if not 0 < case_id < 2**53:
@@ -246,6 +262,7 @@ def build_app(
 
     # Starlette routes: GET also answers HEAD.
     app.add_route("/", queue, methods=["GET"])
+    app.add_route("/overview", overview, methods=["GET"])
     app.add_route("/partials/queue", queue_partial, methods=["GET"])
     app.add_route("/cases/{case_id:int}", case, methods=["GET"])
     app.add_route("/static/{name:path}", static, methods=["GET"])

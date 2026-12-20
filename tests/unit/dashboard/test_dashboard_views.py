@@ -199,4 +199,4 @@ def test_the_mode_banner_follows_the_manifest(seeded, snap_root, mode, monkeypat
     with snap:
         info = queue_view(snap).info
     assert info.mode == mode
-    assert ("Not a demonstration" in info.banner) == (mode == "development")
+    assert ("Not production" in info.banner) == (mode == "development")

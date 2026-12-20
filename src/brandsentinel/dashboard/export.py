@@ -19,7 +19,7 @@ The source is never opened by SQLite and never written:
    read, then the file's identity is checked again, the integrity and classification
    checks are repeated, and no `-wal`, `-shm` or `-journal` may have appeared. The bytes
    are loaded into an in-memory SQLite database with `deserialize`.
-4. The reduced tables (`schema_dashboard_v1`) are copied in batches into a new file under
+4. The reduced tables (`schema_dashboard_v2`) are copied in batches into a new file under
    `<root>/.incoming/<id>/`, then published (see `publish`).
 
 Publication (one exporter at a time, `flock` on `<root>/.lock`):
@@ -53,11 +53,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brandsentinel.dashboard import schema_dashboard_v1 as S
+from brandsentinel.dashboard import schema_dashboard_v2 as S
 from brandsentinel.dashboard.snapshot import FORMAT, PRODUCTION_PATHS, SNAPSHOT_ID
 
 MAX_SOURCE_BYTES = 512 * 1024 * 1024  # the closed store is read into memory (twice: bytes + db)
 MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
+MAX_GAPS = 50  # newest coverage gaps exported
 KEEP_NEWEST = 3
 KEEP_YOUNGER_THAN = 3600.0
 BATCH_ROWS = 500
@@ -76,6 +77,7 @@ ERRORS = {
     "export_no_space": 49,
     "export_locked": 50,
     "export_failed": 51,
+    "export_registry_invalid": 52,
 }
 
 
@@ -196,13 +198,48 @@ class Provenance:
     registry_digest: str
     package_version: str
     code_commit: str | None
+    registry_rows: tuple[tuple, ...] = ()  # the registry's entries (DERIVED order)
+
+
+def registry_rows(registry) -> tuple[tuple, ...]:
+    """The registry's entries as `registry_entries` rows. The first provenance record is
+    the one shown. Payees are left out: their identifiers are payment details."""
+    rows = []
+
+    def add(kind, brand, value, entry, detail=None, suppresses=False):
+        first = entry.provenance[0]
+        rows.append(
+            (kind, brand, value, detail, entry.status, int(suppresses), first.source,
+             first.recorded_at.isoformat())
+        )  # fmt: skip
+
+    for b in registry.brands:
+        add("brand", b.id, b.name, b, ", ".join(b.aliases) or None)
+        for k in b.keywords:
+            add("keyword", b.id, k.term, k, f"{k.tier}{', fuzzy' if k.fuzzy else ''}")
+    suppressing = {d.name for d in registry.suppressing_domains()}
+    for d in registry.domains:
+        kind = "domain" if d.kind == "official" else "third_party"
+        add(kind, d.brand, d.name, d, suppresses=d.name in suppressing)
+    for a in registry.accounts:
+        add("account", a.brand, a.url, a, f"{a.platform}: {a.handle}")
+    for r in registry.reference_pages:
+        add("reference_page", r.brand, r.url, r)
+    for r in registry.reference_assets:
+        add("reference_asset", r.brand, r.url or f"registry/assets/{r.path}", r, r.kind)
+    return tuple(rows)
 
 
 def provenance(policy_path: Path, registry_path: Path, code_commit: str | None) -> Provenance:
     import yaml
 
     from brandsentinel.policy import rules
+    from brandsentinel.registry.loader import RegistryError, load_registry
 
+    try:
+        registry, _ = load_registry(registry_path)
+    except RegistryError as e:
+        raise ExportError("export_registry_invalid") from e
     raw = policy_path.read_bytes()
     version = yaml.safe_load(raw.decode("utf-8"))["version"]
     return Provenance(
@@ -212,7 +249,66 @@ def provenance(policy_path: Path, registry_path: Path, code_commit: str | None) 
         registry_digest=hashlib.sha256(registry_path.read_bytes()).hexdigest()[:16],
         package_version=importlib.metadata.version("brandsentinel"),
         code_commit=code_commit,
+        registry_rows=registry_rows(registry),
     )
+
+
+def _count(value) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def _json(text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _derived(source: sqlite3.Connection, prov: Provenance) -> dict[str, list[tuple]]:
+    """Rows of the `DERIVED` tables. From stored JSON only counts and times are taken,
+    never text: sweep details and gap details may quote error messages."""
+    sources: dict[str, list] = {}
+    for name, n, first, last in source.execute(
+        "SELECT source, COUNT(*), MIN(first_seen), MAX(last_seen) FROM candidate_sources"
+        " GROUP BY source"
+    ):
+        sources[name] = [n, first, last, None]
+    for (name,) in source.execute("SELECT DISTINCT source FROM discovery_runs"):
+        sources.setdefault(name, [0, None, None, None])
+    for name, state in source.execute("SELECT source, state_json FROM source_state"):
+        at = _json(state).get("last_message_at")
+        if isinstance(at, int | float) and not isinstance(at, bool):
+            sources.setdefault(name, [0, None, None, None])[3] = float(at)
+    targets = []
+    for name, target, status, started, finished, detail in source.execute(
+        "SELECT source, target, status, started_at, finished_at, detail_json FROM discovery_runs"
+        " WHERE id IN (SELECT MAX(id) FROM discovery_runs WHERE target IS NOT NULL"
+        " GROUP BY source, target) ORDER BY source, target"
+    ):
+        d = _json(detail)
+        counts = (_count(d.get("registered")), _count(d.get("new_count")))
+        targets.append((name, target, status, started, finished, *counts))
+    one = lambda sql: source.execute(sql).fetchone()[0]  # noqa: E731
+    return {
+        "registry_entries": list(prov.registry_rows),
+        "discovery_sources": [(k, *v) for k, v in sorted(sources.items())],
+        "discovery_targets": targets,
+        "coverage_gaps": source.execute(
+            "SELECT source, started_at, ended_at FROM coverage_gaps"
+            " ORDER BY started_at DESC, id DESC LIMIT ?",
+            (MAX_GAPS,),
+        ).fetchall(),
+        "totals": [
+            ("candidates", one("SELECT COUNT(*) FROM candidates")),
+            (
+                "names_suppressed",
+                one(
+                    "SELECT COUNT(DISTINCT name) FROM discovery_events WHERE outcome = 'suppressed'"
+                ),
+            ),
+        ],
+    }
 
 
 def _reduce_fact(value_json: str) -> str:
@@ -279,10 +375,7 @@ def build(
                 cols = S.COLUMNS[table]
                 sql = _SELECTS[table].format(cols=", ".join(cols))
                 params = S.FACT_NAMES if table == "facts" else ()
-                insert = (
-                    f"INSERT INTO {table} ({', '.join(cols)})"  # noqa: S608 - fixed names
-                    f" VALUES ({', '.join('?' * len(cols))})"
-                )
+                insert = _insert(table, cols)
                 cur = source.execute(sql, params)
                 n = 0
                 while rows := cur.fetchmany(BATCH_ROWS):
@@ -293,6 +386,9 @@ def build(
                     if n % (BATCH_ROWS * 20) == 0:
                         _check_size(dest, max_snapshot_bytes)
                 counts[table] = n
+            for table, rows in _derived(source, prov).items():
+                dest.executemany(_insert(table, S.DERIVED[table]), rows)
+                counts[table] = len(rows)
         finally:
             source.execute("COMMIT")
         dest.execute("COMMIT")
@@ -336,8 +432,15 @@ def build(
             "page_count": page_count,
             "integrity_check": "ok",
         },
-        "exporter": {"name": "brandsentinel-dashboard-export", "version": "1"},
+        "exporter": {"name": "brandsentinel-dashboard-export", "version": "2"},
     }
+
+
+def _insert(table: str, cols: tuple[str, ...]) -> str:
+    return (
+        f"INSERT INTO {table} ({', '.join(cols)})"  # noqa: S608 - fixed names
+        f" VALUES ({', '.join('?' * len(cols))})"
+    )
 
 
 def _check_size(dest: sqlite3.Connection, limit: int) -> None:

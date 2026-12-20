@@ -214,6 +214,15 @@ def test_an_existing_output_is_never_replaced_and_failure_writes_nothing(tmp_pat
     assert code == 2 and fetcher.urls == [] and out.read_text() == "mine"
 
 
+def test_a_failed_final_write_leaves_nothing_behind(tmp_path, monkeypatch):
+    def link(*_):
+        raise FileExistsError("appeared meanwhile")
+
+    monkeypatch.setattr(E.os, "link", link)
+    code, _, _ = _main(tmp_path, "--fetch")
+    assert code == 2 and not list(tmp_path.iterdir())
+
+
 def test_root_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(E.os, "geteuid", lambda: 0)
     code, fetcher, _ = _main(tmp_path, "--fetch")

@@ -15,7 +15,7 @@ from tests.detection_support import lab_registry, lab_site, scorer, seed_case
 from tests.unit.dashboard.snapshot_support import provenance
 
 from brandsentinel.dashboard import export as X
-from brandsentinel.dashboard import schema_dashboard_v1 as D
+from brandsentinel.dashboard import schema_dashboard_v2 as D
 from brandsentinel.dashboard.snapshot import open_snapshot
 
 
@@ -196,7 +196,7 @@ def test_only_the_reduced_tables_and_columns_are_exported(closed_store, tmp_path
     src.close()
     db = _snapshot_db(tmp_path / "snaps")
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {*D.TABLES, "dashboard_schema"}
+    assert tables == {*D.TABLES, *D.DERIVED, "dashboard_schema"}
     for excluded in (
         "jobs",
         "judgments",

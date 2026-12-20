@@ -16,6 +16,7 @@ import pytest
 from markupsafe import escape
 from tests.unit.dashboard.snapshot_support import make_snapshot
 
+from brandsentinel.dashboard import overview as O
 from brandsentinel.dashboard import render as R
 from brandsentinel.dashboard.snapshot import ERRORS, open_snapshot
 from brandsentinel.dashboard.views import case_ids, case_view, queue_view
@@ -59,7 +60,7 @@ ELEMENTS = {
     "time",
 }
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
-HREF = re.compile(r"^(index\.html|case-\d+\.html|#main)$")
+HREF = re.compile(r"^(index\.html|overview\.html|case-\d+\.html|#main)$")
 ID = re.compile(r"^(main|queue-results|h-[a-z0-9-]+)$")
 
 
@@ -138,7 +139,8 @@ def opened(root):
 def pages(root) -> dict[str, str]:
     with opened(root) as snap:
         q = queue_view(snap)
-        out = {"index.html": R.render_queue(q)}
+        over = O.select(O.build(snap, q), "", created_at=snap.manifest.created_at)
+        out = {"index.html": R.render_queue(q), "overview.html": R.render_overview(over)}
         for i in case_ids(q):
             out[f"case-{i}.html"] = R.render_case(case_view(snap, i))
     return out
@@ -201,7 +203,7 @@ def test_hostile_stored_text_renders_as_escaped_visible_text_only(seeded, snap_r
         assert "{{ 7*7 }}" in html  # shown as text, never evaluated
     if payload.startswith("javascript:"):
         assert "javascript[:]alert" in html  # the subject URL field; page text stays text
-    assert not re.search(r'href="(?!index\.html|case-\d+\.html|#main)', html)
+    assert not re.search(r'href="(?!index\.html|overview\.html|case-\d+\.html|#main)', html)
     assert RLO not in html and LRI not in html and ZWJ not in html and NUL not in html
     if "<" in payload:
         assert payload not in html  # never raw
@@ -315,11 +317,13 @@ def test_dashboard_sources_never_turn_off_escaping():
         r"\|\s*safe\b|Markup|markupsafe|__html__|autoescape\s*=\s*False|select_autoescape"
         r"|\{%-?\s*autoescape|from_string|style=|<script|<img|<form|<iframe|hx-on"
     )
-    # PV5-1 served mode needs exactly: the sign-in form, the Queue filter form, and one
+    # PV5-1 served mode needs exactly: the sign-in form, the Queue filter form, the
+    # Overview brand form (GET, inside `{% if served %}`), and one
     # same-origin htmx <script> in the base template (inside `{% if served %}`).
     allowed = {
         "login.html.j2": {"<form"},
         "queue_filters.html.j2": {"<form"},
+        "overview.html.j2": {"<form"},
         "_base.html.j2": {"<script"},
     }
     for path in [*DASHBOARD.rglob("*.py"), *DASHBOARD.rglob("*.j2")]:
@@ -368,7 +372,7 @@ def test_template_authored_text_makes_no_forbidden_claim(published):
     for name, html in pages(root).items():
         text = _template_text(html)
         assert not BANNED_WORDS.search(text), (name, BANNED_WORDS.search(text).group(0))
-        assert "Development snapshot. Not a demonstration" in text
+        assert "Development snapshot, read from a development store" in text
 
 
 def test_vocabulary_constants_make_no_forbidden_claim():

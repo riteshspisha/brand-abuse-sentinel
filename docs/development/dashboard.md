@@ -6,7 +6,7 @@
     only an IPv4 loopback address. Today's analyst interfaces remain the CLI, the static
     HTML reports and CSV ([Status](../project/status.md)).
 
-`src/brandsentinel/dashboard/` shows the **Queue** and the **case page** of a published,
+`src/brandsentinel/dashboard/` shows an **Overview**, the **Queue** and the **case page** of a published,
 read-only **snapshot** of a store. The dashboard never opens a store: it does not call
 `open_store`, does not load the pipeline configuration and does not know where the data
 directory is. It runs the engine's own readers (`triage.list_cases`, `triage.load_case`)
@@ -23,9 +23,10 @@ There are three parts, each a separate development entry point:
 
 ## Reduced snapshot (`bs-dashboard-snapshot/1`)
 
-The snapshot is a **strict subset of store schema v5** (`schema_dashboard_v1.py`): the
-tables and columns the readers use, with the same names, so the engine's readers run on it
-unchanged. Its structure hash is pinned and checked.
+The snapshot (`schema_dashboard_v2.py`, dashboard schema version 2) has two parts. The first
+is a **strict subset of store schema v5**: the tables and columns the readers use, with the
+same names, so the engine's readers run on it unchanged. The second is a few small tables
+the exporter derives for the Overview. The structure hash is pinned and checked.
 
 | Table | Exported | Left out |
 |---|---|---|
@@ -37,8 +38,21 @@ unchanged. Its structure hash is pinned and checked.
 | `facts` | only `render_request` and `render_decision`, reduced to `{"analysis_round": …}` | every other fact (page data, raw responses, payee facts) |
 | `dashboard_schema` | format version, engine schema version, export time | — |
 
+Derived tables:
+
+| Table | Holds |
+|---|---|
+| `registry_entries` | brands, keywords, domains, social accounts, reference pages and images from the `--registry` file, each with its status and first source. Payees are left out |
+| `discovery_sources` | per source: candidate names, first and last candidate, and when a live feed last received a message |
+| `discovery_targets` | the latest sweep of each target: status, times, registered and new counts |
+| `coverage_gaps` | the 50 newest gaps: source, start and end |
+| `totals` | candidate names stored, and names suppressed as confirmed official |
+
+From stored sweep and feed details only counts and times are copied, never text, which may
+quote an error.
+
 Not exported at all: jobs, deferred jobs, stage runs, judgments, features, artifacts, blobs,
-discovery and coverage tables, health samples, the enrichment cache, references and
+discovery events, health samples, the enrichment cache, the reference corpus and
 `schema_migrations`.
 
 The current evidence bundle is exported whole, because its sha256 binds the decision to
@@ -111,6 +125,7 @@ than one hour and always the one `CURRENT` names.
 | `export_no_space` | 49 | less than twice the snapshot cap is free |
 | `export_locked` | 50 | another export is running |
 | `export_failed` | 51 | the new snapshot failed its own checks |
+| `export_registry_invalid` | 52 | the `--registry` file cannot be read or does not validate |
 
 ## What the reader checks
 
@@ -158,6 +173,19 @@ same account owns the store. There is no signature until snapshots leave the hos
 
 ## What the pages show
 
+- **Overview:** every number is counted from the snapshot.
+  - External discoveries by priority, how many are not scored yet, and how many have no
+    analyst verdict; then the ten highest-ranked ones.
+  - Every case in one of four groups: external, on an unverified registry domain, on a
+    confirmed partner domain, on a confirmed official domain. Only external discoveries are
+    ranked as suspected impersonation. A partner entry covers its exact host only.
+  - New cases per day for 14 days, the monitored brands with their confirmed and
+    unconfirmed identities, every registry entry with its source, and what each discovery
+    source last did.
+  - Served, it can be narrowed to one brand. A case counts for a brand when its **name**
+    matches the brand's terms or domains; a page that only mentions a brand does not.
+  - Zero findings is shown as zero. Social accounts are an inventory: the page says that
+    impersonating accounts are not monitored.
 - **Queue:** scored cases in the engine's order, then **Not scored yet** as its own group
   (no priority, which is not low risk), then any unreadable cases. The disclaimer is always
   shown: a priority ranks attention and is not a finding of fraud.
@@ -198,7 +226,8 @@ The file and its directory must not be writable by the group or others. Outside
 development they must belong to root, the dashboard account must not be able to write the
 file, and it must not run as the publisher. The command refuses root.
 
-**Routes** (all read-only): `GET /` (Queue), `GET /cases/{id}`, `GET /partials/queue` (an
+**Routes** (all read-only): `GET /` (Queue), `GET /overview` (optionally `?brand=`, a brand
+id of the snapshot's registry), `GET /cases/{id}`, `GET /partials/queue` (an
 htmx partial; needs `HX-Request`), `GET /static/…` (a fixed allowlist of package files),
 `GET /healthz`, `GET /readyz` (503 without a valid snapshot), `GET /login` and
 `POST /login`. GET routes also answer HEAD. Any other method gets 405. Without a session,
@@ -279,7 +308,7 @@ dashboard only, or a dedicated loopback address that no other service uses.
 python -m brandsentinel.dashboard.preview --snapshot-root /abs/path/to/root --out /abs/new/dir
 ```
 
-It writes `index.html`, one `case-N.html` per case and `static/fonts/` into a new directory
+It writes `index.html` (the Queue), `overview.html`, one `case-N.html` per case and `static/fonts/` into a new directory
 (files 0600) and makes no network request. It refuses to run as root and refuses an existing
 `--out`. A refused snapshot produces only an error page, and the command exits with the code
 above. `--allow-same-owner` accepts a `development` snapshot published by the developer's

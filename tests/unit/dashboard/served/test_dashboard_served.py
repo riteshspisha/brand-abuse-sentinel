@@ -8,6 +8,7 @@ import re
 import threading
 
 import pytest
+from tests.detection_support import lab_registry
 from tests.unit.dashboard.served.conftest import ORIGIN, PORT, login
 from tests.unit.dashboard.snapshot_support import make_snapshot, refresh_digest, reseal, writable
 
@@ -367,3 +368,31 @@ def test_the_refusal_banner_clears_when_current_names_the_snapshot_shown(served)
     with holder.lock:
         assert holder.error is None and holder.attention() == ""
         assert holder.current.snapshot_id == shown
+
+
+def test_the_overview_is_served_and_filters_by_a_registry_brand_only(served):
+    c = served["client"]
+    assert c.get("/overview").status_code == 303  # signed in only
+    login(served)
+    r = c.get("/overview")
+    assert r.status_code == 200 and "Monitored brands" in r.text
+    assert 'href="/overview" aria-current="page"' in r.text
+    one = c.get("/overview?brand=lumina-foundation")
+    assert one.status_code == 200
+    assert '<option value="lumina-foundation" selected>' in one.text
+    for q in ("brand=nobody", "brand=%3Cscript%3E", "brand=a&brand=b", "other=1"):
+        assert c.get(f"/overview?{q}").status_code == 400, q
+
+
+def test_the_overview_follows_the_published_snapshot(served):
+    from tests.unit.dashboard.snapshot_support import make_snapshot
+
+    from brandsentinel.discovery.submit import submit
+    from brandsentinel.matching.matcher import Matcher
+
+    login(served)
+    before = served["holder"].current.overview.names_total
+    submit(served["store"], Matcher(lab_registry()), "http://later-lumina.test/")
+    make_snapshot(served["store"].conn, served["root"])
+    assert served["holder"].refresh()
+    assert f"{before + 1} candidate names stored" in served["client"].get("/overview").text

@@ -19,11 +19,13 @@ import sys
 from importlib import resources
 from pathlib import Path
 
+from brandsentinel.dashboard import overview
 from brandsentinel.dashboard.render import (
     FONT_FILES,
     StaticLinks,
     render_case,
     render_error,
+    render_overview,
     render_queue,
 )
 from brandsentinel.dashboard.snapshot import ERRORS, SnapshotError, open_snapshot
@@ -50,7 +52,11 @@ def build(root: str, out: Path, *, allow_same_owner: bool = False, now: float | 
         return e.exit_code
     try:
         q = queue_view(snap, now)
-        pages = {"index.html": render_queue(q, links)}
+        over = overview.select(overview.build(snap, q), "", created_at=snap.manifest.created_at)
+        pages = {
+            "index.html": render_queue(q, links),
+            links.overview(): render_overview(over, links),
+        }
         for case_id in case_ids(q):
             view = case_view(snap, case_id, now)
             if view is not None:

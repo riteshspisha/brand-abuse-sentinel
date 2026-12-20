@@ -32,7 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from brandsentinel.dashboard import schema_dashboard_v1 as schema
+from brandsentinel.dashboard import schema_dashboard_v2 as schema
 from brandsentinel.evidence.bundle import EvidenceBundle
 from brandsentinel.policy.scorer import PolicyResult
 from brandsentinel.store.identity import MARKER_NAME
@@ -158,7 +158,7 @@ _PHASE1_READ = frozenset({"sqlite_master", "sqlite_schema", "dashboard_schema"})
 _PHASE1_PRAGMA = frozenset({"quick_check"})
 # Phase 2: what the triage readers and the pre-pass use, and nothing else. A test records
 # every callback the readers make and compares it with these sets.
-PHASE2_READ = frozenset({"cases", "candidates", "scores", "candidate_sources", "labels", "facts"})
+PHASE2_READ = frozenset(schema.COLUMNS) | frozenset(schema.DERIVED)
 PHASE2_FUNCTIONS = frozenset({"group_concat", "json_extract", "max"})
 
 
@@ -589,7 +589,7 @@ def open_snapshot(
         except sqlite3.DatabaseError as e:
             raise SnapshotError("snapshot_structure_unexpected", type(e).__name__) from e
         if structure != schema.STRUCTURE_SHA256:
-            raise SnapshotError("snapshot_structure_unexpected", "differs from dashboard v1")
+            raise SnapshotError("snapshot_structure_unexpected", "differs from the reduced schema")
         # Check 13: integrity.
         try:
             rows = conn.execute("PRAGMA quick_check").fetchall()

@@ -25,9 +25,11 @@ Security remediation of the [2026-11-06 incident](status.md#incident-2026-11-06)
 
 ## Product milestone: Isha Foundation registry and live dashboard (PV5-ISHA)
 
-Owner priority, set 2026-12-19. **Not started.** It is the next product work, and it may be
-developed in its own worktree without waiting for the production promotion gates. It
-continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
+Owner priority, set 2026-12-19. **In progress**, on a local branch: the tools for I1 and I2
+([registry extraction](../development/registry-extraction.md)) and the Overview of I4
+([dashboard](../development/dashboard.md)) are development-tested on synthetic data. No
+official page has been read and no live detection has run, so I1 to I5 are all still open
+by their "done when" column. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
 tracks 5 and 6 of the [roadmap alignment](../plans/2026-10-31-001-roadmap-alignment.md).
 
 **Goal:** one complete vertical slice on real data. Isha official website -> provisional
@@ -38,8 +40,8 @@ Build it in this order, each step usable on its own:
 
 | Step | Deliver | Reuse | Done when |
 |---|---|---|---|
-| I1 Provisional registry | Domains, official handles, related names, keywords, logo/image/icon references, each with source URL, collection time and status. Seeds: <https://isha.sadhguru.org> and its [official digital handles](https://isha.sadhguru.org/en/official-digital-handles) page, plus the legacy keywords, fuzzy targets and exclusions | `registry/brands.yaml`, `registry/model.py`, `registry/legacy_import.py`. New: an entry type for handles, which the schema lacks | `brandsentinel registry validate` passes and every entry cites its source |
-| I2 Website extraction | Brand names, metadata, handles, image and icon references from permitted official pages, written as `candidate` entries for review | The hardened fetcher and the reference collector. Scrapling parses the pages they fetched | A bounded, rate-limited run that respects `robots.txt` produces a reviewable registry diff |
+| I1 Provisional registry | Domains, official handles, related names, keywords, logo/image/icon references, each with source URL, collection time and status. Seeds: <https://isha.sadhguru.org> and its [official digital handles](https://isha.sadhguru.org/en/official-digital-handles) page, plus the legacy keywords, fuzzy targets and exclusions | `registry/brands.yaml`, `registry/model.py`, `registry/legacy_import.py`. New: the `accounts` section for handles | `brandsentinel registry validate` passes and every entry cites its source |
+| I2 Website extraction | Brand names, metadata, handles, image and icon references from permitted official pages, written as `candidate` entries for review | The hardened fetcher and the existing page extractors | A bounded, rate-limited run that respects `robots.txt` produces a reviewable registry diff |
 | I3 Live detection | Real external candidates discovered, matched, scored and stored in a development store | The existing discovery, matching, scoring and evidence stages | Persisted cases that cite their evidence |
 | I4 Dashboard | Selected brand, registry and monitored identities, discovered sites, suspected impersonation with scores, evidence and source URLs, Queue, Cases, summary metrics, trends and timestamps | The PV5-1 snapshot exporter, Queue and case pages | Every number comes from the store; no findings shows zero |
 | I5 Demonstration | The whole slice, end to end | all of the above | One recorded acceptance run on real data |
@@ -63,8 +65,8 @@ Rules for every step:
   confirms an entry.
 - No mock or demonstration figures on the dashboard. Zero findings is shown as zero, and
   missing data as unknown.
-- Scrapling's own fetchers and browser modes are not used: every request goes through the
-  hardened fetcher. Scrapling is a new dependency, so it needs a supply-chain check first.
+- Every request goes through the hardened fetcher. Scrapling is
+  [not used](../development/registry-extraction.md#why-not-scrapling).
 
 Open points:
 

@@ -359,7 +359,11 @@ def write_registry(base: Path, entries: dict[str, list[dict]], report: Report, o
         _write_new(tmp, text)
         load_registry(tmp)
         _write_new(report_path, json.dumps(asdict(report), indent=2) + "\n")
-        os.link(tmp, out)  # unlike rename, never replaces a file that appeared meanwhile
+        try:
+            os.link(tmp, out)  # unlike rename, never replaces a file that appeared meanwhile
+        except OSError:
+            report_path.unlink(missing_ok=True)  # a report never stands without its registry
+            raise
     finally:
         tmp.unlink(missing_ok=True)
 

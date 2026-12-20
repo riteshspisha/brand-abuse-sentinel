@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 
 import pytest
 
+from brandsentinel.dashboard import overview as O
 from brandsentinel.dashboard import render as R
 from brandsentinel.dashboard.snapshot import open_snapshot
 from brandsentinel.dashboard.views import case_ids, case_view, queue_view
@@ -69,6 +70,8 @@ def _pages(published):
     with open_snapshot(str(root), allow_same_owner=True) as snap:
         q = queue_view(snap)
         yield "index.html", R.render_queue(q)
+        over = O.select(O.build(snap, q), "", created_at=snap.manifest.created_at)
+        yield "overview.html", R.render_overview(over)
         for i in case_ids(q):
             yield f"case-{i}.html", R.render_case(case_view(snap, i))
     yield "error.html", R.render_error("snapshot_missing")

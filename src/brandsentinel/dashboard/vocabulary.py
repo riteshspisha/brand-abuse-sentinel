@@ -101,7 +101,7 @@ DISCLAIMER_SOURCE = "brandsentinel.triage.report.DISCLAIMER"
 MODE_BANNERS = {
     "production": "Snapshot of the production store.",
     "lab": "Snapshot of the synthetic lab (RD-1). Examples, not a measure of detection.",
-    "development": "Development snapshot. Not a demonstration and not real data.",
+    "development": "Development snapshot, read from a development store. Not production.",
 }
 
 LABEL_HISTORY_NOTE = "Latest answer per question. The engine does not keep earlier answers."
@@ -111,4 +111,4 @@ CAPTURED_NOTE = "Text captured from the page. Untrusted, shown as text."
 RECORDED_NOTE = "Recorded evidence as stored. Values may quote the page; shown as text."
 NOT_LIVE = "Not live."
 ENGINE_VALUE = "engine value"
-NOT_BUILT = ("Today", "Look up", "Watchlist", "Coverage & Health", "Overview", "Knowledge Center")
+NOT_BUILT = ("Today", "Look up", "Watchlist", "Coverage & Health", "Knowledge Center")

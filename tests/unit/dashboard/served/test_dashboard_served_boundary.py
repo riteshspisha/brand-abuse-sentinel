@@ -20,7 +20,9 @@ from tests.unit.dashboard.test_dashboard_render import LRI, NUL, PAYLOADS, RLO, 
 
 from brandsentinel.dashboard import render as R
 
-SERVED_HREF = re.compile(r"^(/|/cases/\d+|/login|#main|/\?[a-z0-9_=&%.-]*)$")
+SERVED_HREF = re.compile(
+    r"^(/|/overview(\?brand=[a-z0-9-]+)?|/cases/\d+|/login|#main|/\?[A-Za-z0-9_=&%.-]*)$"
+)
 
 
 def _sid(served) -> str:
@@ -83,6 +85,7 @@ def test_the_served_queue_and_partial_keep_links_on_this_origin(served):
     c = served["client"]
     for html in (
         c.get("/").text,
+        c.get("/overview").text,
         c.get(f"/partials/queue?snapshot={_sid(served)}", headers={"hx-request": "true"}).text,
     ):
         s = Shape()

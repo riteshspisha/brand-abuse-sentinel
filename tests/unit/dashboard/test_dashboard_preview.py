@@ -18,6 +18,7 @@ def test_the_preview_writes_the_queue_every_case_and_the_fonts(published, tmp_pa
     assert names == sorted(
         [
             "index.html",
+            "overview.html",
             *expected_cases,
             "static/fonts/Geist-Variable.woff2",
             "static/fonts/GeistMono-Variable.woff2",

@@ -102,6 +102,7 @@ nav:
       - Testing and security validation: development/testing.md
       - Documentation system: development/documentation.md
       - Analyst dashboard (development): development/dashboard.md
+      - Provisional registry extraction (development): development/registry-extraction.md
   - Operations:
       - Deployment and recovery: operations/deployment.md
       - Sandbox runtime: runbooks/sandbox.md

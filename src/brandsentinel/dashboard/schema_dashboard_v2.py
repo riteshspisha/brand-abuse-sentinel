@@ -1,10 +1,15 @@
-"""The reduced dashboard snapshot schema, `dashboard_schema` version 1.
+"""The reduced dashboard snapshot schema, `dashboard_schema` version 2.
 
-A strict subset of store schema v5: the tables and columns that the engine's own triage
-readers (`triage.list_cases`, `triage.load_case`, `policy.scorer.latest_score`) and the
-dashboard read, with the same names, so those readers run unchanged. Its constraints are
-its own: `scores.bundle_json` and `result_json` are NULL except on a case's current and
-latest rows. The structure hash is pinned here and checked by a test against `DDL`.
+Two parts. `COLUMNS` is a strict subset of store schema v5: the tables and columns that
+the engine's own triage readers (`triage.list_cases`, `triage.load_case`,
+`policy.scorer.latest_score`) and the dashboard read, with the same names, so those
+readers run unchanged. Its constraints are its own: `scores.bundle_json` and `result_json`
+are NULL except on a case's current and latest rows. The structure hash is pinned here and
+checked by a test against `DDL`.
+
+`DERIVED` (new in version 2, for the Overview) is written by the exporter: the Brand
+Registry's entries from the registry file in force, and per-source discovery summaries
+counted from the store. Nothing in it is free text from a site or an error message.
 
 What is left out, and why, is in `docs/development/dashboard.md` ("Reduced snapshot").
 """
@@ -13,7 +18,7 @@ import hashlib
 import json
 import sqlite3
 
-VERSION = 1
+VERSION = 2
 ENGINE_SCHEMA_VERSION = 5
 
 DDL = """
@@ -76,6 +81,44 @@ CREATE TABLE facts (
     value_json TEXT NOT NULL
 );
 CREATE INDEX facts_case_name ON facts (case_id, name);
+CREATE TABLE registry_entries (
+    id          INTEGER PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    brand       TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    detail      TEXT,
+    status      TEXT NOT NULL,
+    suppresses  INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE TABLE discovery_sources (
+    source          TEXT PRIMARY KEY,
+    candidates      INTEGER NOT NULL,
+    first_seen      REAL,
+    last_seen       REAL,
+    last_message_at REAL
+);
+CREATE TABLE discovery_targets (
+    source      TEXT NOT NULL,
+    target      TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    started_at  REAL NOT NULL,
+    finished_at REAL,
+    registered  INTEGER,
+    new_count   INTEGER,
+    PRIMARY KEY (source, target)
+);
+CREATE TABLE coverage_gaps (
+    id         INTEGER PRIMARY KEY,
+    source     TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    ended_at   REAL
+);
+CREATE TABLE totals (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
 """
 
 # Columns copied, per table, in this order (the exporter reads exactly these).
@@ -94,11 +137,23 @@ COLUMNS = {
     "facts": ("id", "case_id", "name", "value_json"),
 }  # fmt: skip
 TABLES = tuple(COLUMNS)
+# Columns the exporter fills with values it derives, per table.
+DERIVED = {
+    "registry_entries": (
+        "kind", "brand", "value", "detail", "status", "suppresses", "source", "recorded_at",
+    ),
+    "discovery_sources": ("source", "candidates", "first_seen", "last_seen", "last_message_at"),
+    "discovery_targets": (
+        "source", "target", "status", "started_at", "finished_at", "registered", "new_count",
+    ),
+    "coverage_gaps": ("source", "started_at", "ended_at"),
+    "totals": ("name", "value"),
+}  # fmt: skip
 # Only these facts are read (render requests and decisions, `triage.pending_render_requests`).
 FACT_NAMES = ("render_request", "render_decision")
 
 STRUCTURE_QUERY = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
-STRUCTURE_SHA256 = "f14dd5af7b5d14c0b399350db80417039d53060b5bddace552b6808050f373bc"
+STRUCTURE_SHA256 = "41828bef1c934a7526054c7d973366f6b6efbc5e7b195aa20ec2c1ee7df0e60b"
 
 
 def canonical_structure(conn: sqlite3.Connection) -> str:

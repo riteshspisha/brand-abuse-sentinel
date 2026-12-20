@@ -35,8 +35,11 @@ class StaticLinks:
 
     font_base: str = "static/fonts/"
 
-    def queue(self) -> str:
+    def queue(self, **params) -> str:  # a flat file cannot filter
         return "index.html"
+
+    def overview(self, **params) -> str:
+        return "overview.html"
 
     def case(self, case_id: int) -> str:
         return f"case-{int(case_id)}.html"
@@ -54,6 +57,10 @@ class ServedLinks:
     def queue(self, **params) -> str:
         query = "&".join(f"{k}={v}" for k, v in params.items() if v not in (None, ""))
         return "/" + (f"?{query}" if query else "")
+
+    def overview(self, **params) -> str:
+        query = "&".join(f"{k}={v}" for k, v in params.items() if v not in (None, ""))
+        return "/overview" + (f"?{query}" if query else "")
 
     def queue_partial(self) -> str:
         return "/partials/queue"
@@ -176,6 +183,12 @@ def render_queue(view: QueueView, links=None, filt=None, attention: str = "") ->
     )  # fmt: skip
 
 
+def render_overview(view, links=None, attention: str = "") -> str:
+    return _render(
+        "overview.html.j2", links or StaticLinks(), o=view, info=view.info, attention=attention
+    )
+
+
 def render_case(view: CaseView, links=None, attention: str = "") -> str:
     return _render(
         "case.html.j2", links or StaticLinks(), c=view, info=view.info, attention=attention
@@ -232,6 +245,12 @@ KNOWN_CLASSES = frozenset(
         *V.MARKS.values(),
         *V.PRIORITY_CLASS.values(),
         "mark",
+        "bar",
+        "day",
+        "tile",
+        "tiles",
+        "tall",
+        "trend",
         "state",
         "banner",
         "banner-dev",
