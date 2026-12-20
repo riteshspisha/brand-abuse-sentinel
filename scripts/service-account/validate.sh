@@ -11,14 +11,17 @@
 #    the production anchor and the store marker verify (check_anchor.py, B3);
 # 1. account: not root, not in `docker`, no rootful socket, cannot modify the
 #    installed application, config without the developer override;
-# 2. the production sandbox stack on the account's own rootless daemon;
+# 2. the production sandbox stack on the account's own rootless daemon, started through
+#    the Compose wrapper by the approval record's image ID (compose_gate.py, B7 U13c);
 # 3. `brandsentinel sandbox check --strict` (no failures, no warnings);
 # 4. every security and real-container suite (`-m "security or docker"`), with
 #    any skipped test counted as a failure.
 #
 # Needs 127.0.0.1:3129 free (the lab proxy's published port): stop any other
-# account's lab first. Needs public IPv4 egress (checked first). The account's lab is stopped again at the end; its
-# sandbox stack keeps running. Results: stdout and ~/sp1-validation-<time>/.
+# account's lab first. Needs public IPv4 egress (checked first). The account's lab is
+# stopped again at the end, through the wrapper (a failed stop is a FAIL); its sandbox
+# stack keeps running. Every Compose call goes through the wrapper, including the test
+# suites' (tests/docker_support.py). Results: stdout and ~/sp1-validation-<time>/.
 set -u
 
 PREFIX=${PREFIX:-/opt/brandsentinel}
@@ -27,6 +30,8 @@ SOCK=unix://${XDG_RUNTIME_DIR:?run inside the user manager}/docker.sock
 OUT=$HOME/sp1-validation-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$OUT"
 FAILED=0
+GATE=$PREFIX/src/scripts/service-account/compose_gate.py
+compose_gate() { "$PREFIX/venv/bin/python" -I -B "$GATE" --host "$SOCK" "$@"; }
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; FAILED=1; }
 check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then pass "$desc"; else fail "$desc"; fi; }
@@ -93,12 +98,15 @@ check "environment: DNS through the containers' resolver" \
 check "environment: IPv4 egress from the bridge namespace" \
     "$PREFIX/venv/bin/python" -c "import json,sys; sys.exit(json.load(open('$OUT/namespace.json')).get('egress',{}).get('tcp4')!='ok')"
 cd "$PREFIX/src" || exit 2
-docker --host "$SOCK" compose -f docker/compose.yaml --profile sandbox up -d >"$OUT/compose.log" 2>&1 \
-    && pass "compose --profile sandbox up" || fail "compose --profile sandbox up (see $OUT/compose.log)"
+if compose_gate --stack sandbox --config "$PREFIX/etc/service.yaml" up >"$OUT/compose.log" 2>&1; then
+    pass "sandbox stack up through the wrapper, by the approved ID ($(tail -1 "$OUT/compose.log"))"
+else
+    fail "sandbox stack up through the wrapper (see $OUT/compose.log)"
+fi
 docker --host "$SOCK" network inspect bs_sandbox \
     --format 'bs_sandbox: internal={{.Internal}} options={{json .Options}} ipam={{json .IPAM.Config}}'
 if ss -ltnH 'sport = :3129' | grep -q .; then
-    fail "127.0.0.1:3129 is in use (stop the other account's lab: docker compose -f docker/lab.compose.yaml stop)"
+    fail "127.0.0.1:3129 is in use (stop the other account's lab: compose_gate.py --stack lab stop)"
 fi
 
 echo "== 3. sandbox check --strict"
@@ -120,7 +128,11 @@ print(f"{'PASS' if f + e + k == 0 and n else 'FAIL'}  pytest: {n} tests, {f} fai
 sys.exit(0 if f + e + k == 0 and n else 1)
 EOF
 
-docker --host "$SOCK" compose -f docker/lab.compose.yaml stop >/dev/null 2>&1 || true
+if compose_gate --stack lab stop >"$OUT/lab-stop.log" 2>&1; then
+    pass "lab stopped through the wrapper"
+else
+    fail "lab stop through the wrapper (see $OUT/lab-stop.log)"
+fi
 
 echo "== results in $OUT"
 if [ "$FAILED" -eq 0 ]; then echo "SP1 VALIDATION: PASS"; else echo "SP1 VALIDATION: FAIL"; fi

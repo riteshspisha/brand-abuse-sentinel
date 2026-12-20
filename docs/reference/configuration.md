@@ -33,6 +33,7 @@ Configuration is one YAML file, validated by the Pydantic model in
 | `browser.analyst_renders_per_day` | `0` | budget for `submit --render`; 0 records and refuses requests |
 | `runtime.allow_developer_account` | `false` | lets a developer (code owner, or with rootful Docker access) run sandbox stages. **Development only** |
 | `net.lab.enabled` | `false` | lab mode; requires both discovery sources off |
+| `net.lab.hosts` | `{}` | lab hostname to lab-subnet address; each key must be a canonical hostname (lower-case labels, no trailing dot, an alphabetic last label), never an address literal |
 
 !!! warning "Two settings that surprise people"
     - The analyst budget does **not** control automatic rendering. The browser renders

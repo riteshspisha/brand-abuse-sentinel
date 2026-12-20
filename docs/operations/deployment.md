@@ -11,7 +11,7 @@
 | Element | Production form |
 |---|---|
 | Code | `/opt/brandsentinel`, built from a committed `git archive`; root-owned, nothing group- or world-writable; the service account can read but not modify it |
-| Runtime | uv-managed CPython 3.12 (3.12.14 from the pinned uv's built-in download list once B7 U16 is installed) and a hash-pinned virtual environment from `uv.lock` (`/opt/brandsentinel/venv`) |
+| Runtime | uv-managed CPython 3.12 (3.12.14, from the pinned uv's built-in download list) and a hash-pinned virtual environment from `uv.lock` (`/opt/brandsentinel/venv`) |
 | Configuration | `config/service.yaml`, installed read-only as `/opt/brandsentinel/etc/service.yaml`; no developer override |
 | Account | dedicated unprivileged `brandsentinel` user with its own rootless Docker daemon (a systemd user unit) |
 | Containers | the sandbox image, `bs_sandbox` and `bs_egress` networks, and the long-running `bs-egress-proxy`, on the account's daemon |
@@ -33,21 +33,33 @@ public file in the repository. In outline:
 3. **Start the account's daemon.** Run
    [`setup-rootless.sh`](../../scripts/service-account/setup-rootless.sh) as the account,
    inside its user manager.
-4. **Load the image.** Stream it into the account's daemon and verify its id
-   ([`load-image.sh`](../../scripts/service-account/load-image.sh)). There is no
-   temporary copy, and enough free space is required. Loading is not transactional: a
-   rejected image stays loaded and tagged, an open promotion gate (see the
-   [service-account runbook](../runbooks/service-account.md), step 6).
+4. **Load the image.** Stream it into the account's daemon tag-free through the G1
+   stream filter ([`load-image.sh`](../../scripts/service-account/load-image.sh)), verify
+   it by ID, have root approve that ID, and activate it by ID
+   ([`image_gate.py`](../../scripts/service-account/image_gate.py); see the
+   [service-account runbook](../runbooks/service-account.md), step 6). There is no
+   temporary copy, and enough free space is required. The B7
+   promotion ran this sequence in production on 2026-12-19 and 2026-12-20.
 5. **Validate under the account.** [`validate.sh`](../../scripts/service-account/validate.sh)
    checks the account properties, runs `sandbox check --strict` with no warnings, then runs
    the `security or docker` suites. Any skip counts as a failure.
 
-`validate.sh` runs Docker Compose on the account's daemon, including the lab stack. That
-itself is a privileged action needing approval.
+`validate.sh` runs Docker Compose on the account's daemon, including the lab stack, only
+through the Compose wrapper
+([`compose_gate.py`](../../scripts/service-account/compose_gate.py), B7 U13c), which starts the proxies by the approved and activated image
+ID and fails on a failed lab stop. Since U13 P-1 the wrapper:
+- has Compose create only, then starts exactly the container IDs it has checked;
+- on enforced starts and `recover`, passes the image lock to every process it starts;
+- recovers after an abnormal end, with a `recover` action
+  ([residual findings](../residual-review-findings/fix-b7-u13-compose-lock-and-start.md)).
+
+That itself is a privileged action needing approval.
+The sealed kit carries `image_common.py` (shared by `image_gate.py` and the wrapper)
+beside them; its hash belongs in the build record with theirs.
 
 ### Bytecode-write prevention
 
-This is in the repository and **not yet installed in production**. A new installation is
+Installed in production since 0.2.1. A new installation is
 hardened by [`harden-bytecode.sh`](../../scripts/service-account/harden-bytecode.sh):
 
 - the venv's `site-packages` and the bundled standard library are compiled as
@@ -80,17 +92,11 @@ commands such as `status` and `cases list`**, follows these rules:
 - **Explicit authorization.** Each command against the live store is a separately
   approved operation, like the other steps on this page. That includes `submit`, which
   queues work that a later `run` will carry out against real hosts.
-- **As the dedicated service account only.** Never through `sudo` as root. The installed
-  CLI does **not** refuse root yet: the guard is in the repository and awaits promotion
-  ([Status](../project/status.md)). From the release that includes it, the CLI refuses root
-  for the 14 store-opening commands, but that does not make a root run safe:
-  until bytecode-write prevention is installed too, importing the installed CLI as root
-  can still write bytecode into the code tree, even for a refused command, and the
-  non-store commands still run as root. Only `run` and
-  `registry collect` refuse an unsuitable non-root account
+- **As the dedicated service account only.** Never through `sudo` as root. Since 0.2.1 the
+  installed CLI refuses root for the 14 store-opening commands, but that does not make a root
+  run safe: the non-store commands still run as root
   ([which commands enforce it](../concepts/security.md#which-commands-enforce-it)).
-  From the release that includes production-store enforcement, every store command
-  opens the production store only for the account, and `sandbox check`,
+  Every store command opens the production store only for the account, and `sandbox check`,
   `sandbox selftest`, `sandbox sweep` and `proxy` refuse root
   ([production-store enforcement](../concepts/security.md#production-store-enforcement)).
 - **Through the launch chain** in the
@@ -98,11 +104,7 @@ commands such as `status` and `cases list`**, follows these rules:
   sudo first, then an empty environment with only the account's runtime variables. Never
   `systemd-run -M`, and never a session change before sudo.
 - **With the installed configuration passed explicitly:** `-c` with the **absolute** path
-  of the installed `service.yaml`. Until the guard is installed, a command with no
-  configuration source uses `./data` in the current directory and creates a store there.
-  After it, such a command refuses to run, but `$BRANDSENTINEL_CONFIG` or `$BRANDSENTINEL_DATA_DIR` satisfy that
-  guard, and only an absolute `-c` satisfies this rule. From the release with
-  production-store enforcement, the CLI enforces it: the approved invocation is
+  of the installed `service.yaml`. Since 0.2.1 the CLI enforces this: the approved invocation is
   `brandsentinel -c /opt/brandsentinel/etc/service.yaml …` as the account, with
   `BRANDSENTINEL_CONFIG`, `BRANDSENTINEL_DATA_DIR`, `PYTHONPATH`, `PYTHONHOME`,
   `PYTHONUSERBASE` and `PYTHONSTARTUP` unset, through the installed launcher (not
@@ -132,7 +134,8 @@ pattern:
 2. a fresh installation of the new commit, and a new image;
 3. operational acceptance in isolation (image integrity, sandbox isolation with the
    running proxy, self-tests, offline tests, a schema check on a copy of the store);
-4. the first open of the live store by the new code.
+4. the first open of the live store by the new code. B7 (0.2.1) left this step out: it needs
+   its own approval.
 
 Because the sandbox image contains the whole wheel, almost every code change needs a new
 image. A migration changes the schema irreversibly for older code: an older release
@@ -149,22 +152,29 @@ refuses a newer store (`SchemaTooNew`).
     opening sweeps orphan blobs ([Storage](../concepts/storage.md)).
   - A restore replaces the live directory from a verified recovery point. It is an
     explicitly approved operation.
+  - **Current recovery point** (*operator-reported*): taken on 2026-12-20, after the B7
+    promotion. It includes the store marker. The copy and its database were verified, but
+    **no restore from it has been tested**.
+  - **Restore tool:** the installed restore tool, from the M8 promotion, accepts only the
+    names of the earlier recovery points and refuses this one. The matching revision has been
+    tested on synthetic stores only and is not installed. A restore from this recovery point
+    needs that revision reviewed and approved first.
+  - **Earlier recovery point** (2026-10-31): kept. It predates the store marker, so a store
+    restored from it must be marked again before use.
 - **Trials on copies.** Supervised trials can run on a byte copy of a recovery point in
   its own directory, with every network-facing stage and the sandbox off. The live store
-  and the recovery point are only read as bytes. From the release with production-store
-  enforcement, a copy of the marked live store is refused wherever it is opened
+  and the recovery point are only read as bytes. A copy of the marked live store is refused wherever it is opened
   (`noncanonical_production_store`); a trial on representative data, including a schema
   check before a migration, needs a separately approved workflow that preserves the
   production classification. Removing the marker is not such a workflow. Copies made
   before the live store was marked carry no marker and are not a sanctioned trial route.
-  **One narrow exception** is planned, not yet run: the B7 promotion's acceptance trial (G3 in
-  the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md)). It is one
+  **One narrow exception** was used once, on 2026-12-20: the B7 promotion's acceptance trial (G3 in
+  the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md)), which passed. It was one
   trial, on a byte copy of the unchanged, unmarked recovery point taken before B7, run after
-  the code cutover and before the live store is marked. It runs as an identity that the file
-  permissions keep out of the account's home and the backups, so the live store is
-  unreachable. Every access is also recorded, and the stores are verified unchanged afterwards.
-  It runs no `run`. It needs its own authorization, and it does not extend to any other copy
-  or trial.
+  the code cutover and before the live store was marked. It ran as an identity that the file
+  permissions keep out of the account's home and the backups, so the live store was
+  unreachable. Every access was also recorded, and the stores were verified unchanged afterwards.
+  It ran no `run`. The exception is used up and does not extend to any other copy or trial.
 - **Copies, never hard links.** A recovery point or snapshot copies the database files.
   A hard-linked database makes the store refuse to open (`store_integrity`).
 

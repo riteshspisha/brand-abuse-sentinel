@@ -31,6 +31,7 @@ from tests.docker_support import (
     net_settings,
     probe,
     runtime_or_skip,
+    sandbox_image_id,
     wait_running,
 )
 
@@ -60,7 +61,7 @@ print(s.recv(4096)[:32])
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "lab.compose.yaml", "up", "-d")
+    compose(d, "lab", "up")
     for name in ("bs-lab-web", LAB_SANDBOX_NET.proxy_container):
         wait_running(d, name)
     yield d
@@ -71,12 +72,12 @@ def docker():
 def listener(docker):
     docker.call_sync("rm", "--force", LISTENER)
     started = docker.call_sync(
-        "run", "--detach", "--name", LISTENER,
+        "run", "--detach", "--pull", "never", "--name", LISTENER,
         "--network", "container:bs-lab-web",  # lab-web's address, its free port 443
         "--user", "pwuser", "--read-only", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true", "--pids-limit", "32", "--memory", "64m",
         "--volume", f"{SOURCE}:/srv/socket_listener.py:ro",
-        "--entrypoint", "python3", "brandsentinel-sandbox:local",
+        "--entrypoint", "python3", sandbox_image_id(docker),
         "/srv/socket_listener.py", "443",
     )  # fmt: skip
     assert started.ok, started.stderr

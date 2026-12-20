@@ -81,7 +81,10 @@ sh "$PREFIX/src/scripts/uv-clean.sh" pip install --no-config --python "$PREFIX/v
 # The pinned, hash-checked build backend (B7 U11), with the same command as
 # build-sandbox-image.sh, so this wheel equals the image's. A mismatch fails, and no uv
 # configuration file or caller setting may switch off build isolation or hash checks.
-(cd "$PREFIX/src" && sh scripts/uv-clean.sh build --no-config --wheel \
+# --python "$PY": the interpreter installed above. uv-clean.sh passes no UV_PYTHON_*
+# setting, so uv's own discovery cannot see $PREFIX/python and may find no supported
+# Python at all (offline acceptance install, 2026-12-02).
+(cd "$PREFIX/src" && sh scripts/uv-clean.sh build --no-config --python "$PY" --wheel \
     --build-constraints build-constraints.txt --require-hashes \
     --out-dir "$STAGE/dist" >/dev/null) \
     || die "wheel build with the pinned backend (build-constraints.txt) failed; rebuild from an empty $PREFIX"

@@ -27,6 +27,7 @@ from tests.docker_support import (
     net_settings,
     probe,
     runtime_or_skip,
+    sandbox_image_id,
     wait_running,
 )
 
@@ -40,13 +41,12 @@ pytestmark = [pytest.mark.docker, pytest.mark.security]
 CONTROL_NET = "bs_sp1_control"
 CONTROL_SUBNET = "172.31.249.0/24"
 CONTROL_GATEWAY = "172.31.249.1"
-IMAGE = "brandsentinel-sandbox:local"
 
 
 @pytest.fixture(scope="module")
 def docker():
     d = runtime_or_skip()
-    compose(d, "compose.yaml", "--profile", "sandbox", "up", "-d")
+    compose(d, "sandbox", "up")
     wait_running(d, "bs-egress-proxy")
     return d
 
@@ -146,9 +146,10 @@ def test_every_tcp_port_of_every_namespace_address_is_closed_to_sandboxes(docker
 
 def _start_extra(docker, name: str, network: str = "bs_sandbox") -> None:
     started = docker.call_sync(
-        "run", "--detach", "--rm", "--name", name, "--network", network,
+        "run", "--detach", "--rm", "--pull", "never", "--name", name, "--network", network,
         "--label", "brandsentinel.test=sp1", "--read-only", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges=true", "--entrypoint", "sleep", IMAGE, "120",
+        "--security-opt", "no-new-privileges=true", "--entrypoint", "sleep",
+        sandbox_image_id(docker), "120",
     )  # fmt: skip
     assert started.ok, started.stderr
 
