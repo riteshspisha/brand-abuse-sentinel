@@ -2,9 +2,9 @@
 
 These are the accepted limits of `scripts/service-account/stream_filter.py`, the first step of U13 in the [B7 plan](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md) ("The G1 stream filter", KTD12, invariant I-IMG).
 
-**Status: accepted on the developer's host and merged (#40, 2026-12-18); a proposed control until U3's dry run on the release stream.**
-- `load-image.sh` now stages only through the filter (B7 U13b, not installed; see [its residual findings](feat-b7-image-gate.md)). The installed M8 loader still runs `docker load` directly.
-- The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version passed U13's real-daemon acceptance test on a scratch daemon on 2026-12-17: 114 of 114 cases as expected. The acceptance condition also needs U3's dry run on the release stream, so the filter is still a **proposed** control. Until it meets that condition, G1 does not start.
+**Status: merged (#40, 2026-12-18) and used in production on 2026-12-19 for the 0.2.1 image** (promotion record: [Status](../project/status.md#promotion-b7-021-2026-12-20)).
+- `load-image.sh` now stages only through the filter (B7 U13b; see [its residual findings](feat-b7-image-gate.md)).
+- The previous version of the filter (before the schema reconciliation below) was run against a scratch developer daemon on 2026-11-27: all 106 cases passed, with exact image-record checks. The owner accepted that as development evidence for that version only. This version passed U13's real-daemon acceptance test on a scratch daemon on 2026-12-17: 114 of 114 cases as expected. U3 then ran it on the release stream (2026-12-19), which met the rest of the acceptance condition.
 - Approval records, activation (G5), the image lock and rollback are U13b's; Compose is U13c's.
 
 ## What the filter does

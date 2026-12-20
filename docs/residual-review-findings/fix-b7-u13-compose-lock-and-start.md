@@ -2,7 +2,7 @@
 
 These are the known limits of the U13 P-1 correction to `scripts/service-account/compose_gate.py` and `scripts/service-account/image_common.py`, on top of the [Compose wrapper](feat-b7-compose-gate.md) (B7 U13c). The plan's [Compose (F6) amendment](../plans/2026-11-10-002-chore-b7-production-promotion-plan.md#compose-f6) records the decision.
 
-**Status: accepted on the developer's host and merged (#40, `main` `1207acb`, 2026-12-18); not installed or promoted.** It has run against real rootless Docker daemons and the real Compose plugin ([results](#real-daemon-results-2026-12-18)), never under the service account. Revision 2 (2026-12-11) adds the debris/anomaly distinction in recovery and judges an event answer's completeness by the bytes Docker wrote; the owner's decisions of 2026-12-11 are recorded below. U3 and the promotion gates remain.
+**Status: merged (#40, `main` `1207acb`, 2026-12-18) and in production since 0.2.1, 2026-12-20** (promotion record: [Status](../project/status.md#promotion-b7-021-2026-12-20)). Wrapped starts ran under the service account in G8; `recover` and the rollback start did not. Earlier runs used scratch rootless daemons ([results](#real-daemon-results-2026-12-18)). Revision 2 (2026-12-11) adds the debris/anomaly distinction in recovery and judges an event answer's completeness by the bytes Docker wrote; the owner's decisions of 2026-12-11 are recorded below.
 
 ## Why
 

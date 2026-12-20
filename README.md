@@ -11,8 +11,9 @@ rootless-Docker sandboxes for the parts that handle hostile content (images and 
 rendering). It is **not** a takedown service: it never submits anything to a suspect
 site, and a priority is a ranking of analyst attention, not a finding of fraud.
 
-> **Project maturity (2026-11-06).** Version 0.2.0 (milestone M8, commit `e40ffcb`) is the
-> installed production build. It has not run live collection unattended. Decision models
+> **Project maturity (2026-12-20).** Version 0.2.1 (promotion B7, commit `012ccd8`) is the
+> installed production build. It has not yet opened the live store or run live collection, so
+> it is promoted but **not** operationally validated. Decision models
 > (Kev/Laya), model evaluation, unattended operation (M9) and the SP2 instance lock are
 > **not implemented**. See [Status and maturity](docs/project/status.md).
 
@@ -118,9 +119,9 @@ See [Testing and security validation](docs/development/testing.md).
   daemon. Every command that opens a store refuses to run as root or without an explicit
   configuration, and opens the production store (named by a root-owned anchor) only for
   that account with the approved configuration; marked copies elsewhere are refused.
-  Commands that act on Docker or open a listener refuse root. All of this is in the
-  repository and not yet installed in production, so production use is still restricted
-  by procedure: [which commands enforce it](docs/concepts/security.md#which-commands-enforce-it).
+  Commands that act on Docker or open a listener refuse root. All of this is installed in
+  production since 0.2.1. These are accident controls, so each production command still
+  needs the owner's approval: [which commands enforce it](docs/concepts/security.md#which-commands-enforce-it).
 - Stored artifacts are inert (content-addressed, mode 0600, never executed). Reports
   escape everything and use a strict CSP.
 
