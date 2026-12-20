@@ -37,6 +37,7 @@ sequenceDiagram
 |---|---|---|
 | CertStream (certificate transparency) | `discovery/certstream.py` | websocket to a certstream-server-go instance; dedupe by fingerprint; reconnect with backoff; coverage gaps recorded |
 | dnstwist | `discovery/dnstwist_runner.py` | scheduled permutation sweeps of registry targets (24 h default), bounded output and time |
+| approved plan | `discovery/sweep_plan.py` | one sweep of an exact, hash-bound list of names, one paced query at a time ([page](../development/bounded-sweep.md)); recorded under the source `dnstwist` |
 | Manual | `discovery/submit.py` | `brandsentinel submit URL…`: always creates or reuses a case, **never suppressed**; bypasses per-domain backlog limits |
 
 Every discovery record is appended to a raw log first (`store/rawlog.py`), so

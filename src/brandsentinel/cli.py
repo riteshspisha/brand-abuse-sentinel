@@ -487,11 +487,36 @@ def sweep(
     targets: Annotated[
         list[str] | None, typer.Argument(help="Registry dnstwist targets (default: all).")
     ] = None,
+    plan: Annotated[
+        Path | None,
+        typer.Option(help="Query exactly the names in this plan instead of running dnstwist."),
+    ] = None,
+    plan_sha256: Annotated[
+        str | None, typer.Option("--plan-sha256", help="The sha256 of the approved plan.")
+    ] = None,
 ) -> None:
-    """Run dnstwist sweeps now, ignoring the schedule."""
+    """Run dnstwist sweeps now, ignoring the schedule, or one approved plan."""
+    from brandsentinel.discovery import sweep_plan
+    from brandsentinel.enrich.dns_records import query as dns_query
+    from brandsentinel.net.netguard import make_dns_resolver
+
+    if (plan is None) != (plan_sha256 is None) or (plan and targets):
+        typer.echo("--plan needs --plan-sha256 and takes no targets", err=True)
+        raise typer.Exit(2)
     config = _load_for_store(ctx)
     configure_logging("WARNING")
     registry, _ = _load_registry(config.registry_path, _overlay(config))
+    approved = None
+    if plan is not None:
+        # Every refusal comes before the store is opened or a name is queried.
+        try:
+            if config.net.lab.enabled:
+                raise sweep_plan.PlanError("lab mode sends no DNS queries")
+            approved = sweep_plan.load_plan(plan, plan_sha256)
+            sweep_plan.check_registry(approved, config.registry_path, registry)
+        except sweep_plan.PlanError as e:
+            typer.echo(f"refusing the plan: {escape_terminal(str(e))}", err=True)
+            raise typer.Exit(2) from e
     store = _open_store(ctx, config)
     runner = DnstwistRunner(store, Matcher(registry), registry, config)
     known = runner.targets()
@@ -504,11 +529,22 @@ def sweep(
         )
         raise typer.Exit(2)
     failed = False
+
+    def results():
+        if approved is None:
+            yield from (asyncio.run(runner.sweep(target)) for target in chosen)
+            return
+        resolver = make_dns_resolver(config.net.dns)
+        yield from asyncio.run(
+            runner.sweep_plan(approved, lambda name, rdtype: dns_query(resolver, name, rdtype))
+        )
+
     try:
-        for target in chosen:
-            r = asyncio.run(runner.sweep(target))
+        for r in results():
             failed |= r.status not in ("ok",)
-            line = f"{target}: {r.status}, {r.permutations} permutations, {r.registered} registered"
+            line = (
+                f"{r.target}: {r.status}, {r.permutations} permutations, {r.registered} registered"
+            )
             line += f", {r.candidates} candidates, {len(r.new)} new"
             if r.error:
                 line += f" ({escape_terminal(r.error)})"

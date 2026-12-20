@@ -44,6 +44,7 @@ from brandsentinel.discovery.events import (
     utc,
     write_events,
 )
+from brandsentinel.discovery.sweep_plan import Lookup, PlanError, SweepPlan, resolve_plan
 from brandsentinel.matching.matcher import Matcher
 from brandsentinel.matching.normalize import InvalidName, canonical_host
 from brandsentinel.registry.model import Registry
@@ -303,6 +304,55 @@ class DnstwistRunner:
             )
         return self._record(target, run_id, records, detail)
 
+    async def sweep_plan(
+        self, plan: SweepPlan, lookup: Lookup, *, sleep: Callable = asyncio.sleep
+    ) -> list[SweepResult]:
+        """Sweep exactly the names of an approved plan (discovery.sweep_plan), one run row
+        per seed. Nothing is ingested until every name was queried, so the cap on registered
+        names holds for the whole plan."""
+        runs = {s.target: self._start_run(s.target) for s in plan.seeds}
+
+        def fail(target: str, status: str, detail: dict, registered: int = 0) -> SweepResult:
+            self._finish_run(runs[target], status, detail)
+            return SweepResult(
+                target, runs[target], status, detail["permutations"], registered,
+                error=detail["error"],
+            )  # fmt: skip
+
+        sizes = {s.target: {"method": "plan", "permutations": len(s.names)} for s in plan.seeds}
+        try:
+            found = await resolve_plan(plan, lookup, sleep=sleep)
+        except PlanError as e:
+            error = {"error": sanitize_fact(str(e), MAX_STDERR_CHARS)}
+            return [fail(t, "error", {**sizes[t], **error}) for t in runs]
+        except BaseException:
+            for t in runs:
+                fail(t, "error", {**sizes[t], "error": "interrupted; nothing was recorded"})
+            raise
+        out = []
+        for seed in found.seeds:
+            detail = {
+                **sizes[seed.target],
+                "absent": seed.absent,
+                "unresolved": seed.unresolved,
+                "not_checked": seed.not_checked,
+            }
+            if seed.unresolved:
+                detail["error"] = f"{len(seed.unresolved)} names unresolved"
+            if found.stopped:
+                detail["error"] = f"{found.stopped}; {seed.not_checked} names not checked"
+            if found.registered > plan.max_registered:
+                detail["error"] = (
+                    f"{found.registered} registered names in the plan > {plan.max_registered};"
+                    " no case was opened"
+                )
+                detail["registered"] = len(seed.records)
+                detail["registered_domains"] = sorted(r["domain"] for r in seed.records)
+                out.append(fail(seed.target, "too_large", detail, len(seed.records)))
+            else:
+                out.append(self._record(seed.target, runs[seed.target], seed.records, detail))
+        return out
+
     def timeout_for(self, permutations: int) -> float:
         s = self.settings
         return min(
@@ -412,7 +462,8 @@ class DnstwistRunner:
             new=new[:MAX_NEW_LISTED],
             first_run=previous is None,
         )
-        status = "ok" if not failed else "partial"
+        gaps = detail.get("unresolved") or detail.get("not_checked")
+        status = "ok" if not failed and not gaps else "partial"
         self._finish_run(run_id, status, detail)
         log.info(
             "dnstwist sweep done",
@@ -434,4 +485,5 @@ class DnstwistRunner:
             len(registered),
             candidates,
             tuple(new),
+            detail.get("error"),
         )

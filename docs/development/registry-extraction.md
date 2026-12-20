@@ -67,6 +67,39 @@ entry's `brand` is a **guess** from the keywords in its handle, else the page's 
 its provenance note says so. Accounts are an inventory: they take no part in matching,
 do not change the registry digest, and nothing monitors impersonating accounts yet.
 
+## What the registry enforces, and what it does not
+
+| Distinction | Enforced by |
+|---|---|
+| Approved by the organization | status `confirmed`, refused without `verified_by` and `verified_at`. Only these can suppress, give relief or enter the image corpus |
+| Claimed on an official page | status `candidate` with the page as source. Read by nothing that scores or matches a site |
+| Known from the legacy scripts | status `legacy-unverified`. Seeds sweeps and labels a match; never suppresses |
+| Authorized partner | `third_party` plus a `confirmed` `authorized_domain` relationship |
+| Found by discovery | a case in a store. No code writes one into a registry |
+
+Two gaps, harmless while accounts take no part in detection:
+
+- A doubtful account looks like any other candidate in the file. The doubt is only in the
+  extraction report and the reviewer's notes, as is the fact that `brand` is a guess (that
+  one is also in the entry's provenance note).
+- `verified_by` is free text, so the schema cannot tell a person from a script.
+
+**Proposed, not built:** an optional `review` note on an account, with validation refusing
+`confirmed` while the note is there. It is needed before accounts are used for detection.
+
+## Keeping fetched pages
+
+The run of 2026-12-20 used `--keep`, so the three responses it read (`robots.txt` and two
+public pages) are stored outside the repository. **Proposed policy**, for the owner to
+decide:
+
+- Keep nothing by default; `--keep` only when the approval for that run says so.
+- Kept bytes stay private to the operator (0700), outside the repository and any backup or
+  snapshot, and are named by the sha256 the registry entries cite.
+- Delete them once the organization has reviewed the entries, or after 90 days, whichever
+  is first. The report, with its URLs, times and hashes, is kept.
+- Deleting is a separate, recorded step that the owner approves. Nothing expires silently.
+
 ## Why not Scrapling
 
 Evaluated on 2026-12-20: Scrapling 0.5.4, its `Selector` only, against the `selectolax`

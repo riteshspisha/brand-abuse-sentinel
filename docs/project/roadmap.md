@@ -29,8 +29,10 @@ Owner priority, set 2026-12-19. **In progress**, on a local branch: the tools fo
 ([registry extraction](../development/registry-extraction.md)) and the Overview of I4
 ([dashboard](../development/dashboard.md)) are development-tested. On 2026-12-20 one approved
 run read the home page and the handles page and proposed 148 social accounts as unverified
-candidates, kept outside the repository for review. The candidates are not approved and no
-live detection has run, so I1 and I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
+candidates, kept outside the repository for review. The owner approved them the same day as
+the **provisional development registry**; every entry stays an unverified candidate. The
+[bounded sweep](../development/bounded-sweep.md) for I3 is development-tested, offline only.
+No live detection has run, so I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
 tracks 5 and 6 of the [roadmap alignment](../plans/2026-10-31-001-roadmap-alignment.md).
 
 **Goal:** one complete vertical slice on real data. Isha official website -> provisional
