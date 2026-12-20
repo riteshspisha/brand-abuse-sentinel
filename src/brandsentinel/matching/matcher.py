@@ -21,7 +21,8 @@ brand hits it carries and why, and how strong the match is. Rules:
 - Fuzzy keywords match name parts of 6+ characters within edit distance 2.
 
 Results serialize deterministically; `matcher_version` changes whenever these
-rules change, and `registry_digest` whenever the registry does.
+rules change, and `registry_digest` whenever the registry does (social accounts, which
+are not matched, excepted).
 """
 
 import hashlib
@@ -122,8 +123,9 @@ class _Keyword:
 
 class Matcher:
     def __init__(self, registry: Registry) -> None:
+        # Accounts do not take part in name matching, so they do not change the digest.
         self.registry_digest = hashlib.sha256(
-            registry.model_dump_json(by_alias=True).encode()
+            registry.model_dump_json(by_alias=True, exclude={"accounts"}).encode()
         ).hexdigest()[:16]
         self._keywords = [
             _Keyword(kw.term, brand.id, kw.tier, kw.fuzzy) for brand, kw in registry.keywords()

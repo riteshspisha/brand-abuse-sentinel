@@ -87,6 +87,7 @@ def validate(registry: Registry) -> ValidationReport:
         ("context term", [t.term for t in registry.context_terms]),
         ("exclusion", [(e.term, e.scope) for e in registry.exclusions]),
         ("domain", [d.name for d in registry.domains]),
+        ("account", [a.url for a in registry.accounts]),
         ("payee id", [p.id for p in registry.payees]),
         ("reference page", [r.url for r in registry.reference_pages]),
         ("reference asset id", [a.id for a in registry.reference_assets]),
@@ -107,6 +108,7 @@ def validate(registry: Registry) -> ValidationReport:
 
     for owner, brand in (
         *((f"domain {d.name}", d.brand) for d in registry.domains),
+        *((f"account {a.url}", a.brand) for a in registry.accounts),
         *((f"payee {p.id}", p.brand) for p in registry.payees),
         *((f"reference page {r.url}", r.brand) for r in registry.reference_pages),
         *((f"reference asset {a.id}", a.brand) for a in registry.reference_assets),
@@ -176,6 +178,7 @@ def validate(registry: Registry) -> ValidationReport:
         "exclusions": Counter(e.status for e in registry.exclusions),
         "domains": Counter(d.status for d in registry.domains),
         "suppressing domains": Counter(d.status for d in registry.suppressing_domains()),
+        "accounts": Counter(a.status for a in registry.accounts),
         "relationships": Counter(r.status for r in registry.relationships),
         "payees": Counter(p.status for p in registry.payees),
         "reference pages": Counter(r.status for r in registry.reference_pages),
