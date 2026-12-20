@@ -1,8 +1,9 @@
 # Provisional registry extraction (development)
 
 !!! warning "Development only"
-    This tool is **development-tested code**. It has not been run against a real site, and
-    running it with `--fetch` contacts one, which needs the owner's approval for that run.
+    This tool is **development-tested code**. It has read real pages once, on 2026-12-20:
+    the Isha home page and its official digital handles page. Running it with `--fetch`
+    contacts a site, which needs the owner's approval for that run.
 
 `src/brandsentinel/registry/extract.py` reads a few official pages and proposes Brand
 Registry entries from them. It exists because `registry collect` works only from
@@ -24,13 +25,16 @@ Without `--fetch` it prints the exact requests and stops. With it, it sends them
   Every redirect must stay on a host of a named page.
 - Through the hardened fetcher with **verified TLS**: GET only, no cookies, public addresses
   only, with its time and size limits.
+- Redirects are walked by the tool, one counted request each, at most 5 per page. The next
+  address is checked against the named hosts and `robots.txt` **before** it is requested.
 - One request at a time, at least 5 seconds apart, or the site's `Crawl-delay` when longer.
   A host that asks for more than 60 seconds is skipped.
 - `robots.txt` is obeyed (RFC 9309: longest match, `*` and `$`). If it cannot be read, the
-  host is skipped, because unknown is not permission. A redirect into a disallowed path is
-  discarded after the fact.
+  host is skipped, because unknown is not permission.
 
-It stores no page. Images are recorded by URL and never downloaded.
+By default it stores no page. `--keep DIR` saves the bytes received in a new directory, named
+by their sha256, so a page can be read again without another request. Images are recorded by
+URL and never downloaded.
 
 ## What it writes
 
@@ -42,9 +46,11 @@ existing output is never replaced, and the result is validated first.
 |---|---|
 | links and JSON-LD `sameAs` to a social account | `accounts` |
 | the page itself | `reference_pages` |
-| icons, `og:image` and logo-like images on an official domain | `reference_assets` |
+| icons, `og:image` and images whose file name, alt text or class says logo, on an official domain | `reference_assets` |
 | images on other hosts | the report only |
-| other domains the page links to | the report only: a link is not proof of a relationship |
+| other domains the page links to | `linked_domains` in the report only: a link is not proof of a relationship |
+| other hosts of the page's own domain | `own_hosts` in the report only |
+| platform links that are not an account address, and links whose label names another account | `questionable_links` in the report |
 | titles, site names, JSON-LD names | the report only: a new keyword changes matching, so a person decides |
 
 The report is `<out>.report.json`. Nothing added can suppress a finding: that needs a
@@ -55,16 +61,35 @@ The report is `<out>.report.json`. Nothing added can suppress a finding: that ne
 `accounts` is a registry section with `platform`, `handle`, `url` and `brand`, beside the
 usual status and provenance. The URL must be the canonical form that
 `registry/accounts.py` builds, so one account has one entry. Share buttons, posts and
-look-alike hosts are not accounts. Accounts are an inventory: they take no part in matching,
+look-alike hosts are not accounts, and a misspelled platform host is reported, never
+corrected. YouTube handles may be in any script (letters, marks and digits only). An
+entry's `brand` is a **guess** from the keywords in its handle, else the page's brand, and
+its provenance note says so. Accounts are an inventory: they take no part in matching,
 do not change the registry digest, and nothing monitors impersonating accounts yet.
 
 ## Why not Scrapling
 
-The roadmap named Scrapling as the parser. The pages are already parsed by `selectolax`,
-which the detection extractors use, and Scrapling's own value, its fetchers and browser
-modes, is ruled out here. It would add a dependency and no capability, so it is not used.
-A page that shows its content only after running scripts yields little; the report shows
-that as low counts.
+Evaluated on 2026-12-20: Scrapling 0.5.4, its `Selector` only, against the `selectolax`
+parser the detection extractors already use.
+
+- **Same result on real input.** Links, titles, JSON-LD, metadata, images and forms were
+  identical on both Isha pages and on every lab and demo fixture. The accounts first missed
+  were missed by our account rules, not by the parser.
+- **Worse on hostile input.** Of 19 synthetic cases, 5 differed. `selectolax` follows the
+  HTML5 rules browsers use. Scrapling parses with `lxml`, which lost a link below 5,000
+  nested elements.
+- **Adaptive selectors do not apply.** They find an element again after a site changes by
+  picking the most similar one. This tool reads every link and uses no site-specific
+  selector, and an official identity must not rest on a similarity guess. They also save
+  page elements to a SQLite file, by default inside the installed package.
+- **Cost.** Five direct dependencies, among them `lxml`, a second native parser for
+  untrusted HTML. Its fetchers and browser modes are ruled out: they would bypass the
+  hardened fetcher.
+
+Reconsider it if a needed page requires a site-specific selector that keeps breaking. Both
+Isha pages carry their content in the HTML, so no browser is needed for them. A page that
+shows its content only after running scripts yields little; the report shows that as low
+counts.
 
 ## Tests
 

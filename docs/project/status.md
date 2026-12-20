@@ -31,7 +31,7 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | Image approval, activation and creation by ID (U13, U14) | yes | yes | yes (proxy running) | n/a | |
 | Analyst render request, render explanations, job telemetry, `--until-idle` (M8) | yes | yes | yes | no | analyst budget 0 in production |
 | Analyst dashboard: snapshot, Overview, Queue and case (PV5) | **no** (local branch) | yes | no | no | synthetic data only; a closed development store ([page](../development/dashboard.md)) |
-| Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (no real site read) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
+| Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (one approved run on two real pages) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
 | Decision models: Kev-0.8B, Laya (U20) | **no** | | | | planned; `eval` is a stub |
 | Labelled evaluation (U21) | **no** | | | | planned; no detection-rate measurement exists |
 | Instance lock (SP2) | **no** | | | | blocks M9 |

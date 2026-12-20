@@ -14,10 +14,13 @@ given registry is never changed. A report beside the file lists what a person mu
 - A page must be on a domain the registry already lists as official (any active status).
 - `robots.txt` is obeyed. If it cannot be read, the host's pages are not fetched: unknown
   is not permission.
-- Requests are sequential, with a delay of at least `MIN_DELAY` seconds.
+- Requests are sequential, with a delay of at least `MIN_DELAY` seconds. Redirects are
+  walked here, one request each, so the delay, the request budget and `robots.txt` apply
+  to every hop before it is requested.
 - Added to the registry: social accounts, reference pages and image URLs. Other domains a
   page links to are only reported: a link is not proof of a relationship.
 - Images are recorded by URL and never downloaded. Pages are parsed, never rendered.
+- `--keep DIR` saves the bytes received, so a page can be read again without a new request.
 """
 
 import argparse
@@ -32,7 +35,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import yaml
 
@@ -42,17 +45,18 @@ from brandsentinel.analysis.association import BrandLexicon
 from brandsentinel.analysis.images import images
 from brandsentinel.matching.normalize import InvalidName, canonical_host
 from brandsentinel.net.fetcher import REDIRECT_CODES, Fetcher
-from brandsentinel.registry.accounts import parse_account
+from brandsentinel.registry.accounts import is_platform_host, parse_account
 from brandsentinel.registry.loader import RegistryError, load_registry
 from brandsentinel.registry.model import Registry
 from brandsentinel.registry.robots import Robots, parse_robots
 from brandsentinel.textsafe import escape_terminal, sanitize_fact
 
-EXTRACTOR = "registry-extract/1"
+EXTRACTOR = "registry-extract/2"
 PRODUCT = "BrandSentinel"  # the product token of fetch.user_agent
 PAGE_TYPES = ("text/html", "application/xhtml+xml")
 MAX_PAGES = 12
 MIN_DELAY = 5.0
+MAX_REDIRECTS = 5  # for one page or robots.txt
 MAX_DELAY = 60.0  # a longer Crawl-delay skips the host instead of being shortened
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_ROBOTS_BYTES = 512 * 1024
@@ -62,6 +66,8 @@ MAX_LD_CHARS = 256 * 1024
 MAX_LD_NODES = 5000
 MAX_PER_KIND = 20  # icons, og images or logos taken from one page
 MAX_REPORTED = 200
+# Being in the header, or naming a brand in the alt text, also fits menu icons and photos.
+_LOGO_HINTS = {"file_name", "alt_text", "class_or_id"}
 _ORG_TYPES = {"organization", "ngo", "website", "brand", "corporation", "localbusiness", "person"}
 
 
@@ -81,6 +87,7 @@ class Report:
     extractor: str = EXTRACTOR
     started_at: str = ""
     requests: int = 0
+    log: list[dict] = field(default_factory=list)  # every request sent, in order
     robots: dict[str, str] = field(default_factory=dict)
     pages: list[dict] = field(default_factory=list)
     added: dict[str, int] = field(default_factory=dict)
@@ -88,6 +95,8 @@ class Report:
     # For a person to judge; none of it is in the registry file.
     names: list[dict] = field(default_factory=list)
     linked_domains: list[dict] = field(default_factory=list)
+    own_hosts: list[dict] = field(default_factory=list)  # other hosts of the page's own domain
+    questionable_links: list[dict] = field(default_factory=list)
     offsite_images: list[dict] = field(default_factory=list)
 
 
@@ -159,17 +168,29 @@ def read_page(page: Page) -> dict:
     """What one official page presents: accounts, names, image URLs and linked domains."""
     ld_names, same_as = _linked_data(page)
     links = [
-        url
+        (url, _label(n))
         for n in page.tree.css("a[href]")[:MAX_LINKS]
         if (url := absolute(page.base, n.attributes.get("href")))
     ]
-    accounts, domains = {}, {}
-    own = _registrable(host_of(page.url))
-    for url in links + [u for u in same_as if u.lower().startswith(("http://", "https://"))]:
-        if ref := parse_account(url):
+    links += [(u, "") for u in same_as if u.lower().startswith(("http://", "https://"))]
+    accounts, domains, hosts, doubts = {}, {}, {}, {}
+    page_host = host_of(page.url)
+    own = _registrable(page_host)
+    for url, label in links:
+        host = host_of(url)
+        row = {"url": sanitize_fact(url, 500), "label": label}
+        ref = parse_account(url)
+        if ref:
             accounts.setdefault(ref.url, ref)
-        elif (rd := _registrable(host_of(url))) and rd != own:
-            domains.setdefault(sanitize_fact(rd, 253))
+            shown = parse_account("https://" + label.removeprefix("https://"))
+            if shown and shown != ref:
+                doubts.setdefault(row["url"], row | {"why": "the label names another account"})
+        elif is_platform_host(host):
+            doubts.setdefault(row["url"], row | {"why": "on a platform, but not an account form"})
+        elif (rd := _registrable(host)) and rd != own:
+            domains.setdefault(sanitize_fact(rd, 253), row)
+        elif rd and host != page_host:
+            hosts.setdefault(sanitize_fact(host, 253), row)
 
     names = [page.title or ""]
     for n in page.tree.css("meta[content]")[:MAX_LINKS]:
@@ -181,7 +202,9 @@ def read_page(page: Page) -> dict:
     found = images(page)
     refs = [(i["url"], "favicon") for i in found["icons"] if i["rel"] != "default"][:MAX_PER_KIND]
     refs += [(u, "og_image") for u in found["og_images"]][:MAX_PER_KIND]
-    refs += [(i["url"], "logo") for i in found["images"] if i["logo_hints"]][:MAX_PER_KIND]
+    refs += [(i["url"], "logo") for i in found["images"] if _LOGO_HINTS & set(i["logo_hints"])][
+        :MAX_PER_KIND
+    ]
     kinds: dict[str, str] = {}
     for url, kind in refs:
         kinds.setdefault(sanitize_fact(url, 2048), kind)
@@ -189,19 +212,94 @@ def read_page(page: Page) -> dict:
         "accounts": list(accounts.values()),
         "names": list(dict.fromkeys(x for x in names if x)),
         "images": list(kinds.items()),
-        "domains": list(domains),
+        "domains": [{"domain": d, **row} for d, row in domains.items()],
+        "hosts": [{"host": h, **row} for h, row in hosts.items()],
+        "questionable": list(doubts.values()),
     }
+
+
+def _label(node) -> str:
+    text = " ".join((node.text(separator=" ") or "").split())
+    return "" if "{" in text else sanitize_fact(text, 200)  # CSS-in-JS puts styles in links
+
+
+def brand_of(handle: str, registry: Registry, default: str) -> str:
+    """The one brand whose distinctive keyword the handle contains (the longest keyword
+    wins), else `default`. A guess, and recorded as one."""
+    squashed = re.sub(r"[^a-z0-9]", "", handle.lower())
+    hits = {
+        (len(k.term), b.id)
+        for b in registry.brands
+        if b.active
+        for k in b.keywords
+        if k.active and k.tier == "high" and k.term in squashed
+    }
+    best = [brand for size, brand in hits if size == max(hits)[0]]
+    return best[0] if len(best) == 1 else default
 
 
 # --- fetching -------------------------------------------------------------------------------
 
 
-async def _robots(fetcher: Fetcher, host: str, allowed) -> tuple[Robots | None, str]:
+class _Session:
+    """Sends the requests of one run: spaced, counted, one hop at a time."""
+
+    def __init__(self, fetcher: Fetcher, hosts: set[str], budget: int, sleep, keep) -> None:
+        if fetcher.settings.max_redirects != 0:
+            raise ExtractError("the fetcher must not follow redirects by itself")
+        self.fetcher, self.hosts, self.sleep, self.keep = fetcher, hosts, sleep, keep
+        self.budget = budget
+        self.requests = 0
+        self.delay = MIN_DELAY
+        self.log: list[dict] = []
+
+    async def get(self, url: str, accept, max_bytes: int, permitted: Callable[[str], bool]):
+        """(result of the last hop, None) or (last result or None, why it was refused)."""
+        r = None
+        for _ in range(MAX_REDIRECTS + 1):
+            if not permitted(url):
+                return r, "redirected to a page robots.txt refuses" if r else "not permitted"
+            if self.requests >= self.budget:
+                return r, "request budget used up"
+            if self.requests:
+                await self.sleep(self.delay)
+            self.requests += 1
+            r = await self.fetcher.fetch(
+                url, mode="verified", purpose="reference", accept=accept,
+                max_bytes=max_bytes, host_allowed=self.hosts.__contains__,
+            )  # fmt: skip
+            row = {"url": url, "at": r.started_at, "outcome": r.outcome, "status": r.status}
+            self.log.append(row)
+            if r.body is not None and r.body.data:
+                row["sha256"] = hashlib.sha256(r.body.data).hexdigest()
+                if self.keep:
+                    self.keep(row["sha256"], r.body.data)
+            location = r.hops[-1].location if r.hops else None
+            if r.status not in REDIRECT_CODES or not location:
+                return r, None
+            try:
+                url = urljoin(url, location.strip()).partition("#")[0]
+                parts = urlsplit(url)
+                named = parts.scheme == "https" and parts.hostname in self.hosts
+            except ValueError:
+                named = False
+            row["location"] = location
+            if not named:
+                return r, "redirected to a host that was not named"
+        return r, "too many redirects"
+
+
+def most_requests(targets: list[Target]) -> int:
+    return (len({t.host for t in targets}) + len(targets)) * (1 + MAX_REDIRECTS)
+
+
+async def _robots(session: _Session, host: str) -> tuple[Robots | None, str]:
     """(rules, what was found); rules are None when the host must not be fetched."""
-    r = await fetcher.fetch(
-        f"https://{host}/robots.txt", mode="verified", purpose="reference",
-        accept=("text/plain",), max_bytes=MAX_ROBOTS_BYTES, host_allowed=allowed,
-    )  # fmt: skip
+    r, why = await session.get(
+        f"https://{host}/robots.txt", ("text/plain",), MAX_ROBOTS_BYTES, lambda _: True
+    )
+    if why:
+        return None, f"unavailable ({why})"
     if r.outcome != "ok":
         return None, f"unavailable ({r.outcome})"
     if r.status in (400, 404, 405, 410):
@@ -221,32 +319,30 @@ async def extract(
     *,
     sleep: Callable[[float], Awaitable] = asyncio.sleep,
     now: datetime | None = None,
+    keep: Callable[[str, bytes], None] | None = None,
 ) -> tuple[dict[str, list[dict]], Report]:
     """Fetch and read the targets. Returns (registry entries by section, report)."""
     now = now or datetime.now(UTC)
     report = Report(started_at=now.isoformat(timespec="seconds"))
     hosts = {t.host for t in targets}
-    allowed = hosts.__contains__
+    session = _Session(fetcher, hosts, most_requests(targets), sleep, keep)
     context = AnalysisContext(lexicon=BrandLexicon.from_registry(registry))
     rules: dict[str, Robots | None] = {}
     entries: dict[str, list[dict]] = {"accounts": [], "reference_pages": [], "reference_assets": []}
     known = {a.url for a in registry.accounts} | {p.url for p in registry.reference_pages}
     known |= {a.url for a in registry.reference_assets if a.url}
     asset_ids = {a.id for a in registry.reference_assets}
-    delay = MIN_DELAY
 
-    async def pace() -> None:
-        if report.requests:
-            await sleep(delay)
-        report.requests += 1
+    def permitted(url: str) -> bool:
+        robots = rules.get(host_of(url) or "")
+        return robots is not None and robots.allows(url)
 
     for t in targets:
         if t.host not in rules:
-            await pace()
-            rules[t.host], report.robots[t.host] = await _robots(fetcher, t.host, allowed)
+            rules[t.host], report.robots[t.host] = await _robots(session, t.host)
             robots = rules[t.host]
             if robots and robots.crawl_delay:
-                delay = max(delay, robots.crawl_delay)
+                session.delay = max(session.delay, robots.crawl_delay)
         robots = rules[t.host]
         row = {"url": t.url, "brand": t.brand}
         report.pages.append(row)
@@ -254,21 +350,12 @@ async def extract(
             row["result"] = "skipped"
             row["why"] = "robots.txt " + ("disallows it" if robots else report.robots[t.host])
             continue
-        await pace()
-        r = await fetcher.fetch(
-            t.url, mode="verified", purpose="reference", accept=PAGE_TYPES,
-            max_bytes=MAX_PAGE_BYTES, host_allowed=allowed,
-        )  # fmt: skip
-        row["status"], row["final_url"] = r.status, r.final_url
-        if why := _unusable(r):
+        r, why = await session.get(t.url, PAGE_TYPES, MAX_PAGE_BYTES, permitted)
+        if r is not None:
+            row["status"], row["final_url"] = r.status, r.final_url
+        if why := why or _unusable(r):
             row["result"], row["why"] = "refused", why
             continue
-        if r.final_url != t.url:
-            # A redirect stayed on a named host; its path must be allowed there too.
-            final = rules.get(host_of(r.final_url) or "")
-            if final is None or not final.allows(r.final_url):
-                row["result"], row["why"] = "refused", "redirected to a page robots.txt refuses"
-                continue
         digest = hashlib.sha256(r.body.data).hexdigest()
         page = Page(decode_body(r.body.data, r.body.charset), r.final_url, context)
         found = read_page(page)
@@ -286,12 +373,15 @@ async def extract(
                 return
             known.add(url)
             entries[section].append(
-                {**entry, "brand": t.brand, "status": "candidate", "provenance": provenance}
+                {"brand": t.brand, **entry, "status": "candidate", "provenance": provenance}
             )
 
         add("reference_pages", t.url, {"url": t.url})
         for ref in found["accounts"]:
-            add("accounts", ref.url, ref._asdict())
+            brand = brand_of(ref.handle, registry, t.brand)
+            note = provenance[0]["note"] + f"; brand guessed: {brand}"
+            cited = [{**provenance[0], "note": note}]
+            add("accounts", ref.url, {**ref._asdict(), "brand": brand}, provenance=cited)
         for url, kind in found["images"]:
             host = host_of(url)
             if not (url.startswith("https://") and host and _on_official(registry, host)):
@@ -302,9 +392,12 @@ async def extract(
                 asset_ids.add(asset_id)
                 add("reference_assets", url, {"id": asset_id, "kind": kind, "url": url})
         report.names += [{"name": x, "brand": t.brand, "page": t.url} for x in found["names"]]
-        report.linked_domains += [{"domain": d, "page": t.url} for d in found["domains"]]
-    for section in ("names", "linked_domains", "offsite_images"):
+        report.linked_domains += [{**d, "page": t.url} for d in found["domains"]]
+        report.own_hosts += [{**h, "page": t.url} for h in found["hosts"]]
+        report.questionable_links += [{**q, "page": t.url} for q in found["questionable"]]
+    for section in ("names", "linked_domains", "own_hosts", "questionable_links", "offsite_images"):
         setattr(report, section, getattr(report, section)[:MAX_REPORTED])
+    report.requests, report.log = session.requests, session.log
     report.added = {k: len(v) for k, v in entries.items()}
     return entries, report
 
@@ -373,10 +466,10 @@ class _NoAliases(yaml.SafeDumper):
         return True
 
 
-def _write_new(path: Path, text: str) -> None:
+def _write_new(path: Path, content: str | bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+    with os.fdopen(fd, "wb") as f:
+        f.write(content.encode() if isinstance(content, str) else content)
 
 
 # --- entry point ----------------------------------------------------------------------------
@@ -386,7 +479,7 @@ def plan_text(targets: list[Target], settings) -> str:
     hosts = list(dict.fromkeys(t.host for t in targets))
     lines = [f"GET https://{h}/robots.txt" for h in hosts]
     lines += [f"GET {t.url}  [{t.brand}]" for t in targets]
-    most = len(lines) * (1 + settings.max_redirects)
+    most = most_requests(targets)
     lines.append(
         f"{len(lines)} requests (at most {most} with redirects, on these hosts only), one at a"
         f" time, at least {math.ceil(MIN_DELAY)} s apart, as {settings.user_agent!r}"
@@ -404,6 +497,7 @@ def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None, sleep
     p.add_argument("--page", action="append", default=[], metavar="BRAND=URL", help="repeatable")
     p.add_argument("--out", required=True, type=Path, help="new registry file to write")
     p.add_argument("--fetch", action="store_true", help="send the requests (default: print them)")
+    p.add_argument("--keep", type=Path, metavar="DIR", help="new directory for the bytes received")
     a = p.parse_args(argv)
     if os.geteuid() == 0:
         print("refused: extraction does not run as root", file=sys.stderr)
@@ -419,8 +513,17 @@ def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None, sleep
         if not a.fetch:
             print("plan only: nothing was requested (add --fetch to send these requests)")
             return 0
+        keep = None
+        if a.keep:
+            a.keep.mkdir(mode=0o700)  # never an existing directory
+
+            def keep(digest: str, data: bytes) -> None:
+                path = a.keep / digest
+                if not path.exists():
+                    _write_new(path, data)
+
         entries, report = asyncio.run(
-            extract(targets, registry, fetcher, sleep=sleep or asyncio.sleep)
+            extract(targets, registry, fetcher, sleep=sleep or asyncio.sleep, keep=keep)
         )
         if not any(row["result"] == "read" for row in report.pages):
             for row in report.pages:
@@ -444,10 +547,11 @@ def escape_terminal_lines(text: str) -> str:
 
 
 def _default_fetcher() -> Fetcher:
-    from brandsentinel.config import Config
+    from brandsentinel.config import Config, FetchSettings
     from brandsentinel.pipeline.stages import build_network
 
-    return build_network(Config())[1]
+    # Redirects are walked by _Session, never inside the fetcher.
+    return build_network(Config(fetch=FetchSettings(max_redirects=0)))[1]
 
 
 if __name__ == "__main__":

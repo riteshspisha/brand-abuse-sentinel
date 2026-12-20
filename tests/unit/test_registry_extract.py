@@ -37,7 +37,7 @@ PAGE = """<html><head><title>Official handles</title>
 class FakeFetcher:
     """Answers from a table; records every request. Anything else is a 404."""
 
-    settings = FetchSettings()
+    settings = FetchSettings(max_redirects=0)
 
     def __init__(self, table):
         self.table, self.urls, self.kwargs = table, [], []
@@ -49,7 +49,9 @@ class FakeFetcher:
         spec |= self.table.get(url, {})
         r = FetchResult(url, kw["mode"], kw["purpose"], "t", outcome=spec["outcome"])
         r.status, r.final_url = spec["status"], spec["final"]
-        r.hops = [Hop(url, "h", 443, tls=TlsInfo("verified"))]
+        r.hops = [Hop(url, "h", 443, tls=TlsInfo("verified"), location=spec.get("location"))]
+        if r.hops[0].location:  # what the real fetcher answers with max_redirects=0
+            r.outcome = "redirect_limit"
         if spec["body"] is not None:
             r.body = Body(kw["accept"][0], "utf-8", None, data=spec["body"].encode())
             r.body.truncated = spec.get("truncated")
@@ -91,12 +93,41 @@ def test_an_official_page_yields_only_unverified_candidates(registry):
     # A linked domain and an image on another host are reported, never added.
     assert "domains" not in r.entries
     assert [d["domain"] for d in r.report.linked_domains] == [
-        "facebook.com",
-        "x.com",
         "example.com",
+    ]
+    assert [q["url"] for q in r.report.questionable_links] == [
+        "https://www.facebook.com/sharer/sharer.php?u=x",
+        "https://x.com/ishafoundation/status/1",
     ]
     assert [i["url"] for i in r.report.offsite_images] == ["https://cdn.example.net/og.png"]
     assert [n["name"] for n in r.report.names] == ["Official handles", "Isha Foundation", "Isha"]
+
+
+def test_what_a_person_must_judge_is_reported_with_its_link_and_label(registry):
+    page = """<a href="https://www.facebook.com/SadhguruOther">facebook.com/Sadhguru</a>
+      <a href="https://www.youtube.com/dhyanalinga.official">youtube.com/@Dhyanalinga</a>
+      <a href="http://instagram.co/linga.bhairavi">instagram.co/linga.bhairavi</a>
+      <a href="https://shop.sadhguru.org/x"><style>.a{b:c}</style>Shop</a>
+      <a href="https://x.com/cpsavesoil">x.com/cpsavesoil</a>
+      <a href="https://x.com/SJV_Hindi">x.com/SJV_Hindi</a>
+      <header><img src="/search.svg" alt="Sadhguru"><img src="/logo.svg"></header>"""
+    r = run(registry, {HANDLES: ok(page)})
+    doubts = {q["url"]: q["why"] for q in r.report.questionable_links}
+    assert doubts == {
+        "https://www.facebook.com/SadhguruOther": "the label names another account",
+        "https://www.youtube.com/dhyanalinga.official": "on a platform, but not an account form",
+    }
+    # A look-alike of a platform is never corrected into an account.
+    assert [(d["domain"], d["label"]) for d in r.report.linked_domains] == [
+        ("instagram.co", "instagram.co/linga.bhairavi")
+    ]
+    assert [h["host"] for h in r.report.own_hosts] == ["shop.sadhguru.org"]
+    assert {a["handle"]: a["brand"] for a in r.entries["accounts"]} == {
+        "sadhguruother": "sadhguru", "cpsavesoil": "save-soil", "sjv_hindi": "isha-foundation",
+    }  # fmt: skip
+    assert "brand guessed" in r.entries["accounts"][0]["provenance"][0]["note"]
+    logos = [a["url"] for a in r.entries["reference_assets"] if a["kind"] == "logo"]
+    assert logos == ["https://isha.sadhguru.org/logo.svg"]
 
 
 def test_only_the_named_pages_and_robots_are_requested_slowly_and_verified(registry):
@@ -135,10 +166,46 @@ def test_a_crawl_delay_is_honoured(registry):
     assert r.slept == [20.0]
 
 
-def test_a_redirect_to_a_disallowed_path_or_a_partial_page_is_discarded(registry):
+def test_redirects_are_spaced_and_counted_one_request_each(registry):
+    moved = {"status": 301, "location": "/en/handles#top"}
+    r = run(registry, {HANDLES: moved, HOME + "en/handles": ok(PAGE)})
+    assert r.fetcher.urls == [ROBOTS, HANDLES, HOME + "en/handles"]
+    assert r.slept == [E.MIN_DELAY] * 2 and r.report.requests == 3
+    assert r.report.pages[0]["result"] == "read"
+    assert [row["url"] for row in r.report.log] == r.fetcher.urls
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["/private/x", "https://sadhguru.org/", "http://isha.sadhguru.org/", "https://evil.test/",
+     "https://isha.sadhguru.org.evil.test/", "http://["],
+)  # fmt: skip
+def test_a_refused_redirect_target_is_never_requested(registry, location):
     robots = ok("User-agent: *\nDisallow: /private")
-    r = run(registry, {ROBOTS: robots, HANDLES: ok(PAGE, final=HOME + "private/x")})
+    r = run(registry, {ROBOTS: robots, HANDLES: {"status": 302, "location": location}})
+    assert r.fetcher.urls == [ROBOTS, HANDLES]
     assert r.report.pages[0]["result"] == "refused" and not any(r.entries.values())
+
+
+def test_a_redirect_loop_stops_within_the_announced_budget(registry):
+    loop = {"status": 302, "location": HANDLES}
+    r = run(registry, {ROBOTS: {"status": 302, "location": ROBOTS}, HANDLES: loop, HOME: loop})
+    assert r.fetcher.urls == [ROBOTS] * 6  # robots.txt unknown: no page is requested
+    r = run(registry, {HANDLES: loop, HOME: loop}, HOME, HANDLES)
+    assert len(r.fetcher.urls) == 13 and not any(r.entries.values())
+    targets = E.parse_targets([f"sadhguru={HOME}", f"sadhguru={HANDLES}"], registry)
+    assert E.most_requests(targets) == 18
+
+
+def test_a_fetcher_that_follows_redirects_itself_is_refused(registry):
+    fetcher = FakeFetcher({})
+    fetcher.settings = FetchSettings()
+    with pytest.raises(E.ExtractError):
+        asyncio.run(E.extract(E.parse_targets([f"sadhguru={HOME}"], registry), registry, fetcher))
+    assert fetcher.urls == [] and E._default_fetcher().settings.max_redirects == 0
+
+
+def test_a_partial_page_is_discarded(registry):
     r = run(registry, {HANDLES: ok(PAGE, truncated="raw_cap")})
     assert r.report.pages[0]["result"] == "refused" and not any(r.entries.values())
 
@@ -223,6 +290,17 @@ def test_a_failed_final_write_leaves_nothing_behind(tmp_path, monkeypatch):
     assert code == 2 and not list(tmp_path.iterdir())
 
 
+def test_kept_bytes_are_named_by_their_digest_and_never_overwrite(tmp_path):
+    keep = tmp_path / "pages"
+    code, _, out = _main(tmp_path, "--fetch", "--keep", str(keep))
+    report = json.loads((tmp_path / "provisional.yaml.report.json").read_text())
+    assert code == 0 and [p.name for p in keep.iterdir()] == [report["pages"][0]["sha256"]]
+    assert next(keep.iterdir()).read_bytes() == PAGE.encode()
+    out.unlink()
+    code, fetcher, _ = _main(tmp_path, "--fetch", "--keep", str(keep))
+    assert code == 2 and fetcher.urls == []
+
+
 def test_root_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(E.os, "geteuid", lambda: 0)
     code, fetcher, _ = _main(tmp_path, "--fetch")
@@ -241,6 +319,15 @@ def test_root_is_refused(tmp_path, monkeypatch):
         ("https://www.linkedin.com/company/Isha-F/", ("linkedin", "company/isha-f")),
         ("https://t.me/s/sadhguru", ("telegram", "sadhguru")),
         ("https://www.threads.net/@sadhguru", ("threads", "sadhguru")),
+        ("https://www.tiktok.com/@Sadhguru.X?lang=en", ("tiktok", "sadhguru.x")),
+        ("https://www.instagram.com/sadhgurutelugu/reels/", ("instagram", "sadhgurutelugu")),
+        ("https://www.facebook.com/profile.php?id=61559300803465",
+         ("facebook", "id/61559300803465")),
+        ("https://www.facebook.com/people/A-B/61559181081316/", ("facebook", "id/61559181081316")),
+        ("https://www.youtube.com/@SadhguruRom%C3%A2n%C4%83",
+         ("youtube", "sadhgururom\u00e2n\u0103")),
+        ("https://www.youtube.com/@\uc0ac\ub4dc\uad6c\ub8e8",
+         ("youtube", "\uc0ac\ub4dc\uad6c\ub8e8")),
     ],
 )  # fmt: skip
 def test_account_links_have_one_canonical_form(url, expected):
@@ -256,6 +343,13 @@ def test_account_links_have_one_canonical_form(url, expected):
         "https://evil.test/facebook.com/isha", "https://x.com/intent/tweet", "https://x.com/",
         "https://x.com@evil.test/isha", "https://user@x.com/isha", "https://x.com:8443/isha",
         "https://www.instagram.com/p/abc/", "https://www.youtube.com/watch?v=1",
+        "https://www.tiktok.com/sadhguru", "https://www.tiktok.com/@a/video/1",
+        "https://www.instagram.com/a/followers/", "https://instagram.co/linga.bhairavi",
+        "https://www.facebook.com/profile.php", "https://www.facebook.com/profile.php?id=1&id=2",
+        "https://www.facebook.com/profile.php?id=abcdef", "https://www.facebook.com/people/a/b",
+        "https://www.youtube.com/@a%E2%80%AEb%C4%83", "https://www.youtube.com/@%FF",
+        "https://www.youtube.com/@%E2%80%8B", "https://www.youtube.com/@",
+        "https://www.youtube.com/@%C4%83%2F..", "https://www.youtube.com/@%C4%83%3Cb%3E",
         "https://x.com/%3Cscript%3E", "http://[", "https://x.com/..",
     ],
 )  # fmt: skip
