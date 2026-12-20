@@ -32,7 +32,7 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | Analyst render request, render explanations, job telemetry, `--until-idle` (M8) | yes | yes | yes | no | analyst budget 0 in production |
 | Analyst dashboard: snapshot, Overview, Queue and case (PV5) | **no** (local branch) | yes | no | no | synthetic data only; a closed development store ([page](../development/dashboard.md)) |
 | Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (one approved run on two real pages) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
-| Bounded lookalike sweep (PV5-ISHA) | **no** (local branch) | yes (offline only; no real name queried) | no | no | queries an exact, approved list of names ([page](../development/bounded-sweep.md)) |
+| Bounded lookalike sweep (PV5-ISHA) | **no** (local branch) | yes (one approved DNS-only run) | no | no | queries an exact, approved list of names ([page](../development/bounded-sweep.md)) |
 | Decision models: Kev-0.8B, Laya (U20) | **no** | | | | planned; `eval` is a stub |
 | Labelled evaluation (U21) | **no** | | | | planned; no detection-rate measurement exists |
 | Instance lock (SP2) | **no** | | | | blocks M9 |

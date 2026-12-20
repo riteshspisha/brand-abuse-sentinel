@@ -1,8 +1,8 @@
 # Bounded lookalike sweep (development)
 
 !!! warning "Development only"
-    This is **development-tested code**. It has not queried a real name. Running
-    `sweep --plan` sends DNS queries, which needs the owner's approval for that run.
+    This is **development-tested code**. It has run once on real names, on
+    2026-12-20: DNS only, 831 names, no site contacted. Running `sweep --plan` sends DNS queries, which needs the owner's approval for that run.
 
 A normal `sweep` lets dnstwist permute a domain and resolve thousands of names. A bounded
 sweep separates deciding from doing: the exact names are written to a file first, a person
