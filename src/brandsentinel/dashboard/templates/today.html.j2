@@ -4,7 +4,7 @@
 {% block nav_today %} aria-current="page"{% endblock %}
 {% block main %}
 <h1>Today</h1>
-{{ m.snapshot_line(info, V.not_live) }}
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
 <p class="lede">What to look at first in this snapshot. Every list is counted from stored evidence. A priority ranks attention; it is not a finding of fraud.</p>
 
 <section aria-labelledby="h-now">

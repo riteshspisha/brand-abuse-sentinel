@@ -485,6 +485,9 @@ def test_feed_state_needs_a_session_and_holds_ids_times_and_codes_only(served):
     assert r.json()["state"] == "live" and r.headers["cache-control"] == "no-store"
     names = [n for (n,) in served["store"].conn.execute("SELECT name FROM candidates")]
     assert not any(n in r.text for n in names)
+    # Served pages leave the state to the indicator: no fixed "Not live." beside it.
+    page = c.get("/queue").text
+    assert 'id="feed"' in page and "Not live." not in page
 
 
 def test_feed_script_is_served_and_never_builds_html():

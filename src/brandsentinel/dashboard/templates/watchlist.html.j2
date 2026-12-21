@@ -4,7 +4,7 @@
 {% block nav_watch %} aria-current="page"{% endblock %}
 {% block main %}
 <h1>Watchlist</h1>
-{{ m.snapshot_line(info, V.not_live) }}
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
 <p class="lede">What is protected, and which discovered names deserve another look later. Nothing here was saved by an analyst: the dashboard is read-only, so these lists come from recorded evidence and the registry.</p>
 
 <section class="panel" aria-labelledby="h-sched">

@@ -18,7 +18,7 @@
 {% endmacro %}
 {% block main %}
 <h1>Look up</h1>
-{{ m.snapshot_line(info, V.not_live) }}
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
 <p class="lede">Search this snapshot for a name, a URL (defanged or not), an address, a name server, a registrar, a page title or a registry entry. Nothing is contacted: it answers from our local index only.</p>
 {% if served %}
 <form class="filters" method="get" action="{{ links.lookup() }}" role="search">

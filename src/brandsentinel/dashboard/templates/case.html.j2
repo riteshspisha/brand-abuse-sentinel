@@ -6,7 +6,7 @@
 <p class="crumbs"><a href="{{ links.queue() }}">Back to the Queue</a>{% if nav %} · case {{ nav.position }} of {{ nav.total }} in Queue order{% if nav.prev %} · <a href="{{ links.case(nav.prev) }}">Previous case</a>{% endif %}{% if nav.next %} · <a href="{{ links.case(nav.next) }}">Next case</a>{% endif %}{% endif %}</p>
 <h1>Case #{{ c.case_id }}</h1>
 <p class="case-name">{{ m.name(c.name) }}</p>
-{{ m.snapshot_line(info, V.not_live) }}
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
 <p class="disclaimer">{{ c.disclaimer }}</p>
 
 {% if c.readable and x %}
