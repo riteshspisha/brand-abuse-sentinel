@@ -27,6 +27,6 @@ def test_schema_versions_are_independent_of_the_release():
     from brandsentinel.store.db import _migration_files
 
     assert _migration_files()[-1][0] == 5  # store schema v5, as M7
-    assert SCHEMA_VERSION == "bundle/4"  # M7 reads every score (pinned in test_policy)
+    assert SCHEMA_VERSION == "bundle/5"  # policy/6; 0.2.1 cannot read it (pinned in test_policy)
     policy = (REPO / "config" / "policy.yaml").read_text()
-    assert "policy/5" in policy
+    assert "version: policy/6" in policy

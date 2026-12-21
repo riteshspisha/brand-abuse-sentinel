@@ -26,7 +26,8 @@ from brandsentinel.analysis import HTML_TYPES, Extractor, Page, register
 from brandsentinel.matching.normalize import skeleton_of
 from brandsentinel.registry.model import Registry
 
-VERSION = "brand_references/1"
+VERSION = "brand_references/2"  # /2: context_terms (registry ecosystem words seen)
+MAX_CONTEXT_TERMS = 20
 MAX_SNIPPET = 300
 MAX_CLAIMS = 20
 MAX_ALTS = 100
@@ -115,6 +116,8 @@ class BrandLexicon:
     payees: dict[tuple[str, str], KnownPayee]  # (identifier type, normalized value)
     relationships: list[tuple[str, str, str]]  # confirmed (from, to, type)
     brand_names: dict[str, str]
+    # Registry context terms (ecosystem words such as yoga or donation), as patterns.
+    context: tuple[tuple[str, re.Pattern], ...] = ()
 
     @classmethod
     def from_registry(cls, registry: Registry) -> "BrandLexicon":
@@ -156,7 +159,17 @@ class BrandLexicon:
                 (r.from_, r.to, r.type) for r in registry.relationships if r.status == "confirmed"
             ],
             brand_names={b.id: b.name for b in registry.brands},
+            context=tuple(
+                (t.term, p)
+                for t in sorted(registry.context_terms, key=lambda t: t.term)
+                if t.active and (p := _pattern(t.term)) is not None
+            ),
         )
+
+    def context_in(self, text: str) -> list[str]:
+        """The registry context terms that occur in `text` (skeleton, word bounded)."""
+        skel = text_skeleton(text)
+        return [term for term, rx in self.context if rx.search(skel)][:MAX_CONTEXT_TERMS]
 
     def find(self, text: str) -> list[tuple[BrandTerm, int, int]]:
         """Non-overlapping term matches in the skeleton of `text`, in order (at most
@@ -359,6 +372,10 @@ def brand_references(page: Page) -> dict:
         return {"available": False}
     claims, disclaimers = find_claims(m["by_sentence"])
     strong = [b["brand"] for b in m["brands"] if b["strength"] == "strong"]
+    lex: BrandLexicon = page.context.lexicon
+    # Ecosystem words anywhere in the visible text: whether the page's subject is the
+    # brand's field, or another business that shares the brand's words (policy/6).
+    context_terms = lex.context_in(" ".join(page.sentences)[: MAX_SENTENCE * 50])
     return {
         "available": True,
         "brands": m["brands"],
@@ -368,6 +385,7 @@ def brand_references(page: Page) -> dict:
         "claims": claims,
         "disclaimers": disclaimers,
         "page_provided_disclaimers": True,
+        "context_terms": context_terms,
     }
 
 

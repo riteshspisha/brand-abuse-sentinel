@@ -5,7 +5,7 @@ versioned and stored with every score, so any decision can be audited and reprod
 without reading code. The scoring is deterministic and rule-based, and no model is
 involved.
 
-## The EvidenceBundle (`bundle/4`)
+## The EvidenceBundle (`bundle/5`)
 
 Built by `evidence/bundle.py` from the case's stored records and the registry. The same
 inputs always produce identical bytes; the bundle's sha256 is stored with the score.
@@ -31,7 +31,12 @@ Every block carries `refs` (`fact:<id>`, `feature:<id>`, `artifact:<sha256>`,
 render completed, the page-level blocks describe the rendered page. The exception is when
 only the static page showed abuse indicators; then the static view is kept.
 
-## The policy (`policy/5`)
+`bundle/5` (development, with `policy/6`) adds `page.interstitial_cues` (text of a network
+filter's block page) and `association.context_terms` (registry context terms seen on the
+page). Release 0.2.1 reads `bundle/1` to `bundle/4` only, so a store scored by this code
+cannot be read after a rollback to it; promoting it needs a data plan.
+
+## The policy (`policy/6`)
 
 Rules live in [`policy/rules.py`](../../src/brandsentinel/policy/rules.py). Points and
 thresholds live in `config/policy.yaml`, which must list every rule. Three kinds:
@@ -60,9 +65,13 @@ ranks, which is how a compromised official site is caught.
 
 - **Category:** the highest fired abuse category by fixed precedence: `credential_phishing`,
   `payment_fraud`, `donation_fraud`, `impersonation`, `false_association`,
-  `unauthorized_commerce`, `typosquat_parked`. Without abuse evidence the category is
-  `editorial_or_critical`, `insufficient_evidence` (static analysis could not see the
-  content), `benign_related` or `unrelated`.
+  `unauthorized_commerce`, `typosquat_parked`, `shared_name`. Without abuse evidence the
+  category is `editorial_or_critical`, `insufficient_evidence` (static analysis could not
+  see the content), `benign_related` or `unrelated`.
+- **Three separate answers** (`policy/6`): `similarity` (how closely the name matches:
+  strong, weak, none), `abuse_indicators` (the abuse rules that fired) and `evidence`
+  (`observed`, `partial` when images or a browser render are missing, `not_observed`).
+  A close name is never read as abuse, and an unseen page never as clean.
 - **Labels** (`commerce`, `editorial_or_critical`, `official_domain`, …) describe the case
   and **never** change its score.
 - **Flags** name follow-up work or gaps: `needs_media`, `needs_render`, `manual_review`,
@@ -70,6 +79,28 @@ ranks, which is how a compromised official site is caught.
 - **Unknowns** list what could not be observed. A case whose content static analysis could
   not observe and that shows no abuse evidence is kept at **P4 or above**, never
   `no_action`.
+
+### Context for word-only evidence (`policy/6`)
+
+`lookalike_domain_brand_content` and `unauthorized_commerce` fire on words alone. Real
+development cases showed three ways words mislead, now handled without any domain-specific
+exception:
+
+| Page | Reading |
+|---|---|
+| A domain-for-sale or parking-service page with nothing on it that acts | `parked_typosquat`, at most P3. The brand words advertise the name being sold. |
+| A content-rich page (at least `brand_context_min_text_chars` of text) presenting a brand's words, naming no other registry brand, using fewer than two context terms, and asking for nothing | `brand_words_without_brand_context`, category `shared_name`: possibly another business with the same name. |
+| An error answer (HTTP 400 or above) or a network filter's block page | not observed (`http_error_status`, `network_block_page`): `insufficient_evidence`, never `benign_related`. |
+
+"Acts" means an **active signal**: a credential request, a payment identifier or a
+donation appeal beside a means of payment, lure language, an association claim, a visual
+match, or suspected cloaking. Any active signal restores the word rules, so adding sale
+text or unrelated padding to a phishing page does not hide it. These readings rest on
+page-provided text, so they only move a case between rules and never below the parked or
+shared-name score; a thin page (a typical lookalike) is always read as presenting the brand.
+
+An explicit disclaimer ("Not an official site of …") is recorded as context with its words
+and a manual-review note. It never lowers a score.
 
 ### The current numbers
 

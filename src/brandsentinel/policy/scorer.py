@@ -14,7 +14,13 @@ Categories follow a fixed precedence among fired abuse rules; without abuse
 evidence a case is `typosquat_parked`, `editorial_or_critical`,
 `insufficient_evidence` (static analysis could not see the content),
 `benign_related` (brand-related, no abuse indicator observed) or `unrelated`.
-None of these is a finding of fraud; P1-P4 rank analyst attention.
+`shared_name` (policy/6) is a content-rich page that uses a brand's words with no
+other sign of the brand. None of these is a finding of fraud; P1-P4 rank analyst
+attention.
+
+Each result also keeps three questions apart (policy/6): how close the name is
+(`similarity`), which abuse indicators were observed (`abuse_indicators`), and how
+much of the site was actually seen (`evidence`: observed, partial or not_observed).
 """
 
 import json
@@ -37,7 +43,7 @@ from brandsentinel.evidence.bundle import (
     load_inputs,
 )
 from brandsentinel.evidence.models import load_judgments
-from brandsentinel.policy.rules import RULES, credential_tie, presented_brands
+from brandsentinel.policy.rules import RULES, credential_tie, names_of, presented_brands, sale_page
 from brandsentinel.registry.model import Registry
 from brandsentinel.store.db import transaction
 
@@ -51,6 +57,7 @@ CATEGORY_PRECEDENCE = (
     "false_association",
     "unauthorized_commerce",
     "typosquat_parked",
+    "shared_name",
 )
 CATEGORIES = (
     *CATEGORY_PRECEDENCE,
@@ -66,7 +73,11 @@ _UNOBSERVED = (
     "image_only",
     "empty_page",
     "no_html_content",
+    "http_error_status",
+    "network_block_page",
 )
+# Gaps that leave part of the page unexamined while its text was read.
+_PARTIAL = ("media_", "render_", "body_truncated_", "body_not_stored", "extractor_error_")
 
 
 class PolicyError(Exception):
@@ -153,6 +164,11 @@ class PolicyResult(BaseModel):
     manual_review: list[str]
     unknowns: list[str]
     summary: str
+    # policy/6: kept apart so a close name is never read as abuse, and an unseen
+    # page never as clean. Defaults let earlier stored results load.
+    similarity: str = "unknown"  # strong | weak | none
+    abuse_indicators: list[str] = []
+    evidence: str = "unknown"  # observed | partial | not_observed
 
 
 def _priority(score: int, policy: Policy) -> str:
@@ -190,13 +206,25 @@ def _context(b: EvidenceBundle) -> list[ContextNote]:
             e.refs,
         )
     if b.association.disclaimers or e.disclaimer_cues:
+        said = [d.get("snippet") for d in b.association.disclaimers if d.get("snippet")]
+        said += [c for c in e.disclaimer_cues if c]
         add(
             "disclaimer_present",
-            "The page carries a self-declared disclaimer (page-provided; not relief).",
+            "The page carries a self-declared disclaimer"
+            + (f": {said[0]!r}" if said else "")
+            + " (page-provided; context only, never relief).",
             _refs(b.association.refs, e.refs),
         )
     if b.page.parked_cues:
         add("parked", "Parking or placeholder page cues.", b.page.refs)
+    if b.page.interstitial_cues:
+        cues = ", ".join(repr(c.get("cue")) for c in b.page.interstitial_cues[:2])
+        add(
+            "network_block_page",
+            f"The answer looks like a network filter's block page ({cues}): the site's"
+            " own content was not seen.",
+            b.page.refs,
+        )
     if (b.cloaking or {}).get("suspected"):
         fields = ", ".join(d.get("field") for d in b.cloaking.get("differences") or [])
         add(
@@ -464,12 +492,40 @@ def evaluate(b: EvidenceBundle, policy: Policy, judgments: Iterable[dict] = ()) 
         manual.append("Payment identifiers on a brand-related page are not attributed to a brand.")
     if b.http.body_truncated:
         manual.append(f"Page body was truncated ({b.http.body_truncated}); findings are partial.")
+    if "http_error_status" in b.incomplete:
+        manual.append(
+            f"The answer was an error (HTTP {b.http.status}). It may come from the site, its"
+            " host or a filter on the network path; read the site from another network."
+        )
+    if sale_page(b) and presented_brands(b) and not cleared:
+        manual.append(
+            f"A for-sale or parking page presents {names_of(b, presented_brands(b))} in its"
+            " title or headings: scored as a brand-name domain offered for sale, not as"
+            " impersonation. Check whether it calls itself official, and watch for a change."
+        )
+    if any(r.rule == "brand_words_without_brand_context" for r in reasons):
+        manual.append(
+            "The page uses the brand's words with no other sign of the brand. Read it: if it"
+            " is another business that shares the name, record it as unrelated."
+        )
+    if has_abuse and (b.association.disclaimers or b.editorial.disclaimer_cues):
+        manual.append(
+            "The page declares itself unofficial or unaffiliated. That is its own claim,"
+            " recorded as context: it did not lower the priority, and a declared fan site"
+            " can still mislead or collect data under the brand."
+        )
     if manual:
         flags.append("manual_review")
     if _judgment_flag(judgments, policy) and priority in ("P3", "P4", NO_ACTION):
         flags.append("model_suggests_review")
 
     fired_abuse = [r.rule for r in reasons if r.kind == "abuse"]
+    if unobserved and not cleared:
+        evidence = "not_observed"
+    elif any(g.startswith(_PARTIAL) for g in b.incomplete):
+        evidence = "partial"
+    else:
+        evidence = "observed"
     if fired_abuse:
         summary = f"{priority} {category}: abuse evidence from {', '.join(fired_abuse)}."
     elif reasons:
@@ -503,6 +559,9 @@ def evaluate(b: EvidenceBundle, policy: Policy, judgments: Iterable[dict] = ()) 
         manual_review=manual,
         unknowns=unknowns,
         summary=summary,
+        similarity=b.discovery.domain_match or "none",
+        abuse_indicators=fired_abuse,
+        evidence=evidence,
     )
 
 

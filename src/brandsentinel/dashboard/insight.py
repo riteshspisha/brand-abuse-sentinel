@@ -112,6 +112,8 @@ GAP_WORDS = {
     "fetch_connect_error": "No connection to the site.",
     "fetch_pending_retry": "The page request failed and was not retried.",
     "no_html_content": "The answer held no readable HTML.",
+    "http_error_status": "The answer was an error page, not the site's content.",
+    "network_block_page": "A filter on the network path showed its block page instead.",
     "js_shell": "The page builds its content with script; it was not rendered.",
     "empty_page": "The page had no readable text.",
     "image_only": "The page is mostly images; their content is unknown.",

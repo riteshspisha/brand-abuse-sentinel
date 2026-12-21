@@ -898,6 +898,8 @@ def test_redirect_to_official_is_explained_but_gives_no_points():
 
 
 M7_BUNDLE_FIELDS_SHA256 = "a410f154d0bd317e2f1713895f41251e03dbeda9d3c0f36b317052f1dbdeac52"
+# bundle/5 (PV5-ISHA, policy/6): page.interstitial_cues, association.context_terms.
+BUNDLE5_FIELDS_SHA256 = "cc72def13189ca78fa9d4995a266bdac88f66bcc6a2edfe9b696ec455d7e1d32"
 
 
 def _bundle_field_paths(model, prefix=""):
@@ -914,15 +916,17 @@ def _bundle_field_paths(model, prefix=""):
     return out
 
 
-def test_m8_keeps_the_m7_bundle_schema_so_a_code_rollback_can_read_every_score():
-    """M7 accepts bundle/1..4 only and forbids extra fields: a new bundle field
-    or version makes every case M8 scores unreadable after a rollback to M7
-    (pre-merge review of M8). The digest is of every field path of the M7
-    (d3adbe9) EvidenceBundle; a change here needs a promotion-level data plan."""
+def test_bundle_schema_changes_are_pinned_because_a_rollback_cannot_read_them():
+    """M7 and 0.2.1 accept bundle/1..4 only and forbid extra fields: a new bundle
+    field or version makes every case this code scores unreadable after a rollback
+    (pre-merge review of M8). policy/6 (PV5-ISHA) moved to bundle/5 on development
+    stores; its promotion needs a data plan (docs/development/scoring-context.md).
+    The M7 digest stays recorded; the current digest pins bundle/5, so any further
+    field change is deliberate."""
     import hashlib
 
     from brandsentinel.evidence.bundle import SCHEMA_VERSION, SCHEMA_VERSIONS, EvidenceBundle
 
-    assert SCHEMA_VERSION == "bundle/4" and SCHEMA_VERSIONS[-1] == "bundle/4"
+    assert SCHEMA_VERSION == "bundle/5" and SCHEMA_VERSIONS[-2:] == ("bundle/4", "bundle/5")
     paths = sorted(set(_bundle_field_paths(EvidenceBundle)))
-    assert hashlib.sha256("\n".join(paths).encode()).hexdigest() == M7_BUNDLE_FIELDS_SHA256
+    assert hashlib.sha256("\n".join(paths).encode()).hexdigest() == BUNDLE5_FIELDS_SHA256
