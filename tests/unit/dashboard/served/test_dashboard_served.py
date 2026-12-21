@@ -19,9 +19,10 @@ SAME = {"sec-fetch-site": "same-origin"}
 
 def test_queue_and_case_are_served_after_sign_in(served):
     c = served["client"]
-    assert c.get("/").status_code == 303
+    assert c.get("/today").status_code == 303
     login(served)
-    r = c.get("/")
+    assert "Today" in c.get("/today").text
+    r = c.get("/queue")
     assert r.status_code == 200 and "Queue" in r.text
     for case_id in served["ids"]:
         assert f'href="/cases/{case_id}"' in r.text
@@ -86,7 +87,7 @@ def test_data_routes_accept_only_get_and_head(served, method):
 def test_head_is_answered_without_a_body(served):
     c = served["client"]
     login(served)
-    r = c.head("/")
+    r = c.head("/today")
     assert r.status_code == 200 and r.content == b""
     assert r.headers["content-security-policy"]
 
@@ -131,20 +132,20 @@ def test_invalid_query_parameters_are_refused_not_guessed(served):
         "extra=1",
         "priority=P1&priority=P2",
     ):
-        assert c.get(f"/?{q}").status_code == 400, q
-    assert c.get("/?" + "a" * 600).status_code == 414
+        assert c.get(f"/queue?{q}").status_code == 400, q
+    assert c.get("/queue?" + "a" * 600).status_code == 414
 
 
 def test_filters_and_paging(served):
     c = served["client"]
     login(served)
-    all_ = c.get("/").text
-    p1 = c.get("/?priority=P1").text
+    all_ = c.get("/queue").text
+    p1 = c.get("/queue?priority=P1").text
     assert "matching cases" in p1
     rows_all = re.findall(r'href="/cases/(\d+)"', all_)
     rows_p1 = re.findall(r'href="/cases/(\d+)"', p1)
     assert set(rows_p1) < set(rows_all)
-    unscored = c.get("/?show=unscored").text
+    unscored = c.get("/queue?show=unscored").text
     assert re.findall(r'href="/cases/(\d+)"', unscored) == [str(served["unscored"])]
 
 
@@ -155,7 +156,7 @@ def test_the_partial_needs_htmx_and_matches_the_page(served):
     sid = served["holder"].current.snapshot_id
     r = c.get(f"/partials/queue?priority=P1&snapshot={sid}", headers={"hx-request": "true", **SAME})
     assert r.status_code == 200 and "<html" not in r.text
-    full = c.get("/?priority=P1").text
+    full = c.get("/queue?priority=P1").text
     assert re.findall(r'href="/cases/(\d+)"', r.text) == re.findall(
         r'href="/cases/(\d+)"', full.split('id="queue-results"', 1)[1]
     )
@@ -169,7 +170,7 @@ def test_unauthenticated_htmx_gets_401_not_a_redirect(served):
 def test_pages_load_htmx_from_this_origin_with_safe_config(served):
     c = served["client"]
     login(served)
-    html = c.get("/").text
+    html = c.get("/queue").text
     assert '<script src="/static/htmx.min.js" defer></script>' in html
     config = json.loads(re.search(r"<meta name=\"htmx-config\" content='([^']+)'", html).group(1))
     assert config["selfRequestsOnly"] and not config["allowEval"]
@@ -244,7 +245,7 @@ def test_the_session_cookie_flags_and_expiry(served):
     sid = cookie.split("=", 1)[1].split(";", 1)[0]
     assert sessions.valid(sid)
     sessions._live[sid] = 0  # expired
-    assert served["client"].get("/").status_code == 303
+    assert served["client"].get("/today").status_code == 303
     assert not sessions.valid("x" * 65) and not sessions.valid(None)
 
 
@@ -268,7 +269,7 @@ def test_no_snapshot_gives_the_error_page_and_not_ready(served, tmp_path):
         holder.error = "snapshot_missing"
     c = served["client"]
     login(served)
-    r = c.get("/")
+    r = c.get("/today")
     assert r.status_code == 503 and "snapshot_missing" in r.text and "Scored" not in r.text
     assert c.get("/readyz").status_code == 503
     empty = SnapshotHolder(DashboardConfig(
@@ -296,7 +297,7 @@ def test_an_invalid_replacement_keeps_the_last_valid_snapshot_with_a_banner(serv
     assert not holder.refresh()
     assert holder.current.snapshot_id == old and holder.error == "snapshot_digest_mismatch"
     login(served)
-    page = served["client"].get("/").text
+    page = served["client"].get("/today").text
     assert "newest published snapshot was refused (snapshot_digest_mismatch)" in page
     assert old in page
 
@@ -310,7 +311,7 @@ def test_concurrent_requests_during_refreshes_never_fail_or_mix(served):
 
     def reader():
         while not stop.is_set():
-            r = c.get("/")
+            r = c.get("/today")
             if r.status_code != 200:
                 errors.append(r.status_code)
                 continue
@@ -347,7 +348,7 @@ def test_a_mismatched_current_row_isolates_only_that_case(served):
     assert holder.refresh()
     login(served)
     c = served["client"]
-    queue = c.get("/").text
+    queue = c.get("/queue").text
     assert "Cannot be read by this version" in queue
     for other in ids[1:]:
         assert c.get(f"/cases/{other}").status_code == 200
@@ -396,3 +397,60 @@ def test_the_overview_follows_the_published_snapshot(served):
     make_snapshot(served["store"].conn, served["root"])
     assert served["holder"].refresh()
     assert f"{before + 1} candidate names stored" in served["client"].get("/overview").text
+    assert "later-lumina" in served["client"].get("/lookup?q=later-lumina").text
+
+
+def test_every_analyst_page_is_served_and_refuses_unknown_parameters(served):
+    login(served)
+    c = served["client"]
+    for path, word in (
+        ("/today", "Today"),
+        ("/queue", "Queue"),
+        ("/overview", "Overview"),
+        ("/lookup", "Look up"),
+        ("/watchlist", "Watchlist"),
+        ("/health", "Coverage &amp; Health"),
+        ("/knowledge", "Knowledge Center"),
+    ):
+        r = c.get(path)
+        assert r.status_code == 200 and f"<h1>{word}</h1>" in r.text, path
+        assert 'aria-current="page"' in r.text, path
+    for path in ("/health?x=1", "/knowledge?x=1", "/today?x=1", "/?x=1", "/watchlist?brand=nope",
+                 "/watchlist?kind=nope", "/lookup?q=a&q=b", "/queue?evidence=nope",
+                 "/queue?brand=nope", "/cases/1?x=1"):  # fmt: skip
+        r = c.get(path)
+        assert r.status_code == 400 and "Nothing was guessed" in r.text, path
+    r = c.get("/no-such-page")
+    assert r.status_code == 404 and "There is no page at this address." in r.text
+    assert "Content-Security-Policy" in r.headers
+
+
+def test_look_up_answers_from_the_snapshot_and_refuses_hostile_input(served):
+    login(served)
+    c = served["client"]
+    case_id = served["ids"][1]
+    name = (
+        served["store"]
+        .conn.execute(
+            "SELECT c.name FROM cases k JOIN candidates c ON c.id = k.candidate_id WHERE k.id = ?",
+            (case_id,),
+        )
+        .fetchone()[0]
+    )
+    r = c.get("/lookup", params={"q": "hxxps://" + name.replace(".", "[.]") + "/x"})
+    assert r.status_code == 200 and f'href="/cases/{case_id}"' in r.text
+    r = c.get("/lookup", params={"q": "<b>nothing-here</b>.example"})
+    assert r.status_code == 200 and "Not in our local index" in r.text
+    assert "<b>nothing" not in r.text
+    r = c.get("/lookup", params={"q": "a\u202eb"})
+    assert r.status_code == 400 and "at most 253 characters" in r.text
+
+
+def test_the_case_page_answers_first_and_marks_an_unreviewed_priority_provisional(served):
+    login(served)
+    c = served["client"]
+    labelled, unlabelled = served["ids"][0], served["ids"][1]
+    page = c.get(f"/cases/{unlabelled}").text
+    assert "At a glance" in page and "Provisional" in page and "cases label" in page
+    assert "Previous case" in page or "Next case" in page
+    assert "pri-prov" not in c.get(f"/cases/{labelled}").text.split("At a glance")[1][:2000]

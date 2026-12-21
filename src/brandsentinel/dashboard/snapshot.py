@@ -32,7 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from brandsentinel.dashboard import schema_dashboard_v2 as schema
+from brandsentinel.dashboard import schema_dashboard_v3 as schema
 from brandsentinel.evidence.bundle import EvidenceBundle
 from brandsentinel.policy.scorer import PolicyResult
 from brandsentinel.store.identity import MARKER_NAME

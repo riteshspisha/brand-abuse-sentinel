@@ -33,6 +33,17 @@ def overview(root, brand=""):
         return O.select(base, brand, created_at=snap.manifest.created_at)
 
 
+def health_text(root):
+    """Sweeps, sources and gaps moved from the Overview to Coverage & Health."""
+    from brandsentinel.dashboard import insight, pages
+
+    with opened(root) as snap:
+        q = queue_view(snap)
+        found = insight.build(snap)
+        p = pages.build(snap, q, O.build(snap, q, found), found)
+        return visible(R.render_health(p.health, q.info))
+
+
 def submit(store, *names):
     from brandsentinel.discovery.submit import submit as sub
     from brandsentinel.matching.matcher import Matcher
@@ -75,7 +86,8 @@ def test_an_empty_store_shows_zero_and_says_so(store, snap_root):
     assert all(d.count == 0 and d.bar == "" for d in o.trend) and len(o.trend) == O.TREND_DAYS
     text = visible(R.render_overview(o))
     assert "No external discovery has a priority in this snapshot." in text
-    assert "No discovery source has recorded anything in this store." in text
+    assert "Coverage &amp; Health" in R.render_overview(o)
+    assert "No discovery source has recorded anything in this store." in health_text(snap_root)
     assert o.brands  # the registry is shown before anything is found
 
 
@@ -193,7 +205,7 @@ def test_discovery_counts_and_times_are_exported_but_never_error_text(store, sna
     assert gap.ended is None and gap.length.startswith("2 h")
     feed = {s.source: s for s in o.sources}["certstream"]
     assert feed.candidates == 0 and feed.last_message.datetime
-    assert "still open at the snapshot" in visible(R.render_overview(o))
+    assert "still open at the snapshot" in health_text(snap_root)
 
 
 def test_the_trend_counts_cases_by_first_seen_day(store, snap_root):
@@ -272,3 +284,47 @@ def test_a_lookalike_that_only_exists_is_not_counted_as_impersonation(published)
 )  # fmt: skip
 def test_evidence_stages(body, abuse, verdict, stage):
     assert O._stage(body, abuse, verdict) == stage
+
+
+def test_sweep_details_and_discovery_context_keep_only_checked_values(published):
+    store, ids, _, root, _ = published
+    now = time.time()
+    store.conn.execute(
+        "INSERT INTO discovery_runs (source, target, started_at, finished_at, status, detail_json)"
+        " VALUES ('dnstwist', 'lumina.test', ?, ?, 'partial', ?)",
+        (now - 60, now - 50, json.dumps({
+            "registered": 2, "permutations": 40, "absent": 30, "not_checked": 6,
+            "unresolved": {"luminx.test": "servfail", "<b>x</b>": "SECRET-1",
+                           "lumiina.test": "SECRET message with spaces"},
+            "error": "SECRET-2",
+        })),
+    )  # fmt: skip
+    cand = store.conn.execute("SELECT candidate_id FROM cases WHERE id = ?", (ids[1],)).fetchone()
+    store.conn.execute(
+        "INSERT INTO discovery_events VALUES ('ev-hostile', 'dnstwist', 'x.test', ?,"
+        " 'candidate', ?, ?, ?, ?)",
+        (now, cand[0],
+         json.dumps({"hits": [{"type": "keyword", "brand": "lumina", "note": "SECRET-3"}]}),
+         json.dumps({"target": "lumina.test", "fuzzer": "SECRET 4 spaces",
+                     "dns": {"dns_ns": ["ns1.example.net", "<script>"],
+                             "dns_a": ["203.0.113.9", "999.1.1.1"]},
+                     "raw": "SECRET-5"}),
+         now),
+    )  # fmt: skip
+    final = publish(store.conn, root)
+    assert b"SECRET" not in (final / "store.sqlite").read_bytes()
+    with opened(root) as snap:
+        unresolved = dict(snap.conn.execute("SELECT name, reason FROM unresolved_names"))
+        target, method, hits, dns = snap.conn.execute(
+            "SELECT target, method, hits_json, dns_json FROM case_discovery WHERE case_id = ?",
+            (ids[1],),
+        ).fetchone()
+        checked = snap.conn.execute(
+            "SELECT checked, absent, not_checked FROM discovery_targets"
+            " WHERE target = 'lumina.test'"
+        ).fetchone()
+    assert unresolved == {"luminx.test": "servfail", "lumiina.test": "reason not shown"}
+    assert (target, method) == ("lumina.test", None)
+    assert json.loads(hits) == [{"type": "keyword", "brand": "lumina"}]
+    assert json.loads(dns) == {"ns": ["ns1.example.net"], "a": ["203.0.113.9"]}
+    assert tuple(checked) == (40, 30, 6)

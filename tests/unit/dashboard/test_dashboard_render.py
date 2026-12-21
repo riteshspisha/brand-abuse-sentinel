@@ -58,9 +58,16 @@ ELEMENTS = {
     "div",
     "br",
     "time",
+    "ol",
+    "code",
+    "details",
+    "summary",
 }
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
-HREF = re.compile(r"^(index\.html|overview\.html|case-\d+\.html|#main)$")
+HREF = re.compile(
+    r"^(index|overview|home|today|lookup|watchlist|health)\.html$|^knowledge\.html(#h-[a-z-]+)?$"
+    r"|^case-\d+\.html$|^#(main|h-[a-z-]+)$"
+)
 ID = re.compile(r"^(main|queue-results|h-[a-z0-9-]+)$")
 
 
@@ -74,7 +81,7 @@ ATTRIBUTE_RULES = {
     "http-equiv": lambda tag, v: v == "Content-Security-Policy",
     "name": lambda tag, v: v in ("referrer", "viewport"),
     "content": lambda tag, v: tag == "meta",
-    "role": lambda tag, v: v == "region",
+    "role": lambda tag, v: v in ("region", "status", "search", "alert"),
     "tabindex": lambda tag, v: v in ("0", "-1"),
     "aria-hidden": lambda tag, v: v == "true",
     "aria-current": lambda tag, v: v == "page",
@@ -203,7 +210,7 @@ def test_hostile_stored_text_renders_as_escaped_visible_text_only(seeded, snap_r
         assert "{{ 7*7 }}" in html  # shown as text, never evaluated
     if payload.startswith("javascript:"):
         assert "javascript[:]alert" in html  # the subject URL field; page text stays text
-    assert not re.search(r'href="(?!index\.html|overview\.html|case-\d+\.html|#main)', html)
+    assert not re.search(r'href="(?![a-z]+\.html|case-\d+\.html|#)', html)
     assert RLO not in html and LRI not in html and ZWJ not in html and NUL not in html
     if "<" in payload:
         assert payload not in html  # never raw
@@ -324,7 +331,10 @@ def test_dashboard_sources_never_turn_off_escaping():
         "login.html.j2": {"<form"},
         "queue_filters.html.j2": {"<form"},
         "overview.html.j2": {"<form"},
-        "_base.html.j2": {"<script"},
+        "lookup.html.j2": {"<form"},
+        "watchlist.html.j2": {"<form"},
+        "_base.html.j2": {"<script", "<form"},
+        "home.html.j2": {"<script"},  # /static/home.js, the landing page's motion
     }
     for path in [*DASHBOARD.rglob("*.py"), *DASHBOARD.rglob("*.j2")]:
         text = path.read_text(encoding="utf-8")

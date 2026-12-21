@@ -19,6 +19,12 @@ def test_the_preview_writes_the_queue_every_case_and_the_fonts(published, tmp_pa
         [
             "index.html",
             "overview.html",
+            "home.html",
+            "today.html",
+            "health.html",
+            "watchlist.html",
+            "lookup.html",
+            "knowledge.html",
             *expected_cases,
             "static/fonts/Geist-Variable.woff2",
             "static/fonts/GeistMono-Variable.woff2",

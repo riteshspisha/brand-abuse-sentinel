@@ -6,8 +6,10 @@
     only an IPv4 loopback address. Today's analyst interfaces remain the CLI, the static
     HTML reports and CSV ([Status](../project/status.md)).
 
-`src/brandsentinel/dashboard/` shows an **Overview**, the **Queue** and the **case page** of a published,
-read-only **snapshot** of a store. The dashboard never opens a store: it does not call
+`src/brandsentinel/dashboard/` is a public **landing page** and, behind sign-in, a
+read-only analyst workspace over a published **snapshot** of a store: **Today**, the
+**Queue** and **case page**, **Look up**, **Watchlist**, **Overview**, **Coverage &
+Health** and a **Knowledge Center**. The dashboard never opens a store: it does not call
 `open_store`, does not load the pipeline configuration and does not know where the data
 directory is. It runs the engine's own readers (`triage.list_cases`, `triage.load_case`)
 on the snapshot, so it shows the same data `cases show --json` prints, and renders
@@ -23,10 +25,10 @@ There are three parts, each a separate development entry point:
 
 ## Reduced snapshot (`bs-dashboard-snapshot/1`)
 
-The snapshot (`schema_dashboard_v2.py`, dashboard schema version 2) has two parts. The first
+The snapshot (`schema_dashboard_v3.py`, dashboard schema version 3) has two parts. The first
 is a **strict subset of store schema v5**: the tables and columns the readers use, with the
 same names, so the engine's readers run on it unchanged. The second is a few small tables
-the exporter derives for the Overview. The structure hash is pinned and checked.
+the exporter derives for the analyst pages. The structure hash is pinned and checked.
 
 | Table | Exported | Left out |
 |---|---|---|
@@ -44,16 +46,23 @@ Derived tables:
 |---|---|
 | `registry_entries` | brands, keywords, domains, social accounts, reference pages and images from the `--registry` file, each with its status and first source. Payees are left out |
 | `discovery_sources` | per source: candidate names, first and last candidate, and when a live feed last received a message |
-| `discovery_targets` | the latest sweep of each target: status, times, registered and new counts |
+| `discovery_targets` | the latest sweep of each target: status, times; registered, new, checked, absent and not-checked counts |
+| `unresolved_names` | the names each latest sweep could not resolve (at most 200), with a one-word reason (`servfail`) or "reason not shown" |
+| `case_discovery` | per case, how its name was last found: source, sweep target, fuzzer, matcher hits (type, keyword, brand, reason) and the sweep's DNS answers (name servers, addresses) |
+| `work_counts` | jobs per stage and state, with the oldest |
+| `rechecks` | scheduled rechecks: case and earliest time (at most 500) |
+| `policy_rules`, `policy_thresholds` | the rules, kinds, points and summaries, and the priority thresholds, from the `--policy` file and the rule table |
 | `coverage_gaps` | the 50 newest gaps: source, start and end |
 | `totals` | candidate names stored, and names suppressed as confirmed official |
 
 From stored sweep and feed details only counts and times are copied, never text, which may
-quote an error.
+quote an error. From discovery events only values that pass a fixed pattern are copied
+(host names, IP addresses, single words, the matcher's own string fields cut to 80
+characters); anything else is dropped.
 
-Not exported at all: jobs, deferred jobs, stage runs, judgments, features, artifacts, blobs,
-discovery events, health samples, the enrichment cache, the reference corpus and
-`schema_migrations`.
+Not exported at all: deferred jobs other than rechecks, stage runs, judgments, features,
+artifacts, blobs, health samples, the enrichment cache, the reference corpus and
+`schema_migrations`; of jobs and discovery events only the counts and fields above.
 
 The current evidence bundle is exported whole, because its sha256 binds the decision to
 it. It can hold personal data (payee identifiers, captured page text, analyst names).
@@ -173,39 +182,83 @@ same account owns the store. There is no signature until snapshots leave the hos
 
 ## What the pages show
 
-- **Overview:** every number is counted from the snapshot.
-  - External discoveries by priority, how many are not scored yet, and how many have no
-    analyst verdict; then the ten highest-ranked ones.
-  - How far the evidence goes, each scored external discovery counted once: the name
-    exists but no page was read, a page was read without abuse evidence, a rule recorded
-    abuse evidence, or an analyst labelled it abusive. Only the last two speak of
-    impersonation, and only the last is confirmed by a person.
-  - Every case in one of four groups: external, on an unverified registry domain, on a
-    confirmed partner domain, on a confirmed official domain. Only external discoveries are
-    ranked as suspected impersonation. A partner entry covers its exact host only.
-  - New cases per day for 14 days, the monitored brands with their confirmed and
-    unconfirmed identities, every registry entry with its source, and what each discovery
-    source last did.
-  - Served, it can be narrowed to one brand. A case counts for a brand when its **name**
-    matches the brand's terms or domains; a page that only mentions a brand does not.
-  - Zero findings is shown as zero. Social accounts are an inventory: the page says that
-    impersonating accounts are not monitored.
-- **Queue:** scored cases in the engine's order, then **Not scored yet** as its own group
-  (no priority, which is not low risk), then any unreadable cases. The disclaimer is always
-  shown: a priority ranks attention and is not a finding of fraud.
-- **Case:** the decision with its rules, points and evidence references; known gaps; decision
-  provenance (policy, bundle schema and hash); every stored score row; analyst labels; then
-  the recorded evidence. Text captured from the page appears only inside a labelled box.
-  Every DNS name (in any script), IPv4 address and URL in stored text is defanged
-  (`example[.]test`, `192[.]0[.]2[.]10`, `hxxps://`) and none is a link. Defanging only
-  prevents accidental navigation: escaping and the absence of links are separate controls. Invisible and bidirectional control characters are shown as `⟨U+202E⟩`-style
-  markers. Fetch and enrichment errors show only their class; a `reason` that is free text
-  is not shown.
-- **Not shown, because the engine does not record it:** whether a score is provisional or
-  final, monitoring priority, label history (the engine keeps only the latest answer per
-  question), per-stage progress. The pages say so instead of inferring it.
-- Every Queue and case page shows the snapshot's time and age, and "Not live". No
-  freshness threshold exists yet, so nothing is called stale. Error pages show no data.
+Every number is counted from the snapshot, and every page shows the snapshot's time and age
+and "Not live". A priority with no analyst verdict is **provisional** (a dashed badge and
+the word): set by the rules alone, not a finding. Missing evidence is shown as unknown,
+never as benign.
+
+- **Landing page** (`/`, no sign-in): the dark BrandSentinel overview ported from the
+  accepted DP-2 design. It is fixed text and a synthetic illustration of the pipeline,
+  labelled "not live telemetry"; it reads no snapshot and shows no case, count, token or
+  path. "Launch workspace" goes to `/today`, which asks for sign-in first. Its stylesheet
+  (`static/home.css`) is inlined and hashed like the workspace's. One script,
+  `static/home.js` (served from this origin under `script-src 'self'`, landing page only),
+  restores the prototype's motion: names flow from the sources to Match, and candidates go
+  on to a priority; under "How it works" one synthetic name (`donate-lumina[.]test`,
+  labelled "not a recorded case") moves step by step with buttons, Previous/Next and arrow
+  keys. Motion starts only without a reduced-motion preference (otherwise Play is an
+  opt-in), has a Pause button and stops off screen or in a hidden tab. The script only moves
+  the server-rendered SVG: no network request, storage, `innerHTML` or `eval`. Without it
+  the page shows a still picture and hides the controls. The static preview has no script.
+- **Today** (`/today`): what to look at first. External cases at P1–P3 without a verdict; scored
+  cases whose page was not read, grouped by why (error answer, redirect not followed, built
+  by script, empty page, no page request) with the next step for each; registered names
+  not looked at yet, by brand; what needs attention; what was recorded in the 7 days before
+  the snapshot.
+- **What was seen** (`insight.py`), per case, from the stored bundle: page read, error
+  answer (HTTP 400 or above), redirect not followed, request failed, built by script, empty
+  page, no page request, or not looked at yet. Only "page read" lets the evidence stage go
+  past "name exists".
+- **Read with care**: warnings from fixed rules over the stored evidence, which never
+  change a score: the category comes from an error answer; for-sale or parked page; the
+  abuse rules rest only on the name and page words (no login form, payment or donation
+  request recorded); the page carries a disclaimer. They exist because the first real-data
+  run showed these patterns producing misleading priorities.
+- **Queue** (`/queue`): scored cases in the engine's order, then **Not scored yet** (no
+  priority, which is not low risk), then any unreadable cases. Each row shows what was seen,
+  the main reason and the warnings. Served, it filters by priority, evidence, review state,
+  brand, category and group. The disclaimer is always shown.
+- **Case** (`/cases/{id}`): first an answer: priority and review state, what was seen, page
+  title, main reason, registration, hosting, how the name was found; then the warnings;
+  related cases in the snapshot (shared name server, address, registrar or destination,
+  which is a lead and not proof of one operator); previous and next in Queue order. Then the
+  decision with its rules, points and evidence references; known gaps with their plain
+  meaning; decision provenance; every stored score row; analyst labels and the command that
+  records one; and the other recorded evidence, folded. Text captured from the page appears
+  only inside a labelled box. Every DNS name (in any script), IPv4 address and URL in stored
+  text is defanged (`example[.]test`, `192[.]0[.]2[.]10`, `hxxps://`) and none is a link.
+  Defanging only prevents accidental navigation: escaping and the absence of links are
+  separate controls. Invisible and bidirectional control characters are shown as
+  `⟨U+202E⟩`-style markers. Fetch and enrichment errors show only their class; a `reason`
+  that is free text is not shown.
+- **Look up** (`/lookup?q=`): searches this snapshot only, for a name, a URL (defanged or
+  not; it is reduced to its host), an address, a name server, a registrar, a page title, a
+  registry entry or an unresolved name. Control and format characters and input over 253
+  characters are refused. No match says "not in our local index", which is a statement about
+  our records, not about the name, and points to the offline `match` command. Without a
+  query it lists values shared by more than one case.
+- **Watchlist** (`/watchlist`): scheduled rechecks; names worth another look by fixed rules
+  (for sale or parked, sends visitors elsewhere, registered with no site seen, registration
+  ending within 180 days, registered in the last 365 days); registrations; and every
+  registry entry with its source and status, filterable by brand and kind. Nobody saved
+  these: there is no analyst write path.
+- **Overview** (`/overview`): external discoveries by priority, how far the evidence goes,
+  the four case groups (external, unverified registry domain, confirmed partner, confirmed
+  official), the highest-ranked discoveries, new cases per day and the monitored brands.
+  Served, it can be narrowed to one brand by the case **name**.
+- **Coverage & Health** (`/health`): discovery, analysis and evidence limits in words; what
+  needs attention; the latest sweep of each target with checked, registered, absent,
+  unresolved and not-checked counts; unresolved names; registry domains never swept;
+  sources and coverage gaps; what was seen across all cases; jobs by stage and state; and
+  how many scored cases list each gap code.
+- **Knowledge Center** (`/knowledge`): the investigation workflow, what a priority means
+  (thresholds from the snapshot), the known limits of the scores, the words for what was
+  seen and each gap code, the scoring rules in force (from the snapshot), and what can be
+  done where: here, on the command line, only with approval, or not available.
+- **Not shown, because the engine does not record it:** whether a score is final,
+  monitoring priority, label history (the engine keeps only the latest answer per
+  question), per-stage progress. No freshness threshold exists yet, so nothing is called
+  stale. Error pages show no data.
 
 ## Served dashboard (development)
 
@@ -230,20 +283,25 @@ The file and its directory must not be writable by the group or others. Outside
 development they must belong to root, the dashboard account must not be able to write the
 file, and it must not run as the publisher. The command refuses root.
 
-**Routes** (all read-only): `GET /` (Queue), `GET /overview` (optionally `?brand=`, a brand
-id of the snapshot's registry), `GET /cases/{id}`, `GET /partials/queue` (an
+**Routes** (all read-only): `GET /` (the public landing page), `GET /today`, `GET /queue`, `GET /overview` (optionally
+`?brand=`, a brand id of the snapshot's registry), `GET /lookup` (optionally `?q=`),
+`GET /watchlist` (optionally `?brand=` and `?kind=`), `GET /health`, `GET /knowledge`,
+`GET /cases/{id}`, `GET /partials/queue` (an
 htmx partial; needs `HX-Request`), `GET /static/…` (a fixed allowlist of package files),
 `GET /healthz`, `GET /readyz` (503 without a valid snapshot), `GET /login` and
 `POST /login`. GET routes also answer HEAD. Any other method gets 405. Without a session,
-every path except the public ones (`/login`, `/healthz`, `/readyz`, `/static/…`) redirects to
-sign-in (htmx requests get 401); with one, any other path gets 404. No API documentation routes exist.
+every path except the public ones (`/` exactly, `/login`, `/healthz`, `/readyz`, `/static/…`) redirects to
+sign-in (htmx requests get 401); with one, any other path gets a 404 page. A parameter
+that is not one of a page's fixed set gets a 400 page. No API documentation routes exist.
 
 **Controls**, checked by an ASGI guard before routing and applied to every response,
 including errors:
 
 - **Host**: only `<host>:<port>` from the configuration; anything else (including
   `localhost` and rebinding names) gets 421 and no data.
-- **Sign-in**: localhost is not a boundary. A one-time token is written 0600 to
+- **Sign-in**: localhost is not a boundary. The sign-in page is a centred card without
+  the section rail; a failed attempt shows an alert and marks the field invalid, and never
+  echoes what was typed. A one-time token is written 0600 to
   `<runtime_dir>/login-token`; the command prints its path, never the token. The analyst
   pastes it into the `POST /login` form, which needs a matching `Origin`, a form encoding
   and a small body. It is compared in constant time and consumed atomically, and a new
@@ -254,7 +312,7 @@ including errors:
 - **Cross-origin**: `Sec-Fetch-Site` must be `same-origin` or `none` when present (another
   local port is `same-site`, and is refused); an `Origin` header must equal the bound
   origin. No CORS headers.
-- **Headers**: the CSP (`default-src 'none'`, the stylesheet by hash, `script-src 'self'`,
+- **Headers**: the CSP (`default-src 'none'`, the workspace and landing stylesheets by hash, `script-src 'self'`,
   `connect-src 'self'`, `img-src 'none'`, `frame-ancestors 'none'`, no `unsafe-*`),
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the sign-in page alone uses
   `same-origin`: a browser sends `Origin: null` on a POST from a `no-referrer` page, and
@@ -263,10 +321,11 @@ including errors:
   header.
 - **htmx 2.0.11**, vendored with its licence and sha256 (`static/HTMX-SOURCE.txt`), with
   `selfRequestsOnly`, no eval, no script tags, no history cache and no `hx-on`. It filters
-  the Queue (priority, category, and scored, unscored or unreadable) and pages it: at most
-  100 rows per page across the three groups, which stay separate and in that order, with
-  counts covering all three (unscored and unreadable cases match no priority or category
-  filter); plain links
+  the Queue (priority, evidence, review state, brand, category, and scored, unscored or
+  unreadable) and pages it: at most 100 rows per page across the three groups, which stay
+  separate and in that order, with counts covering all three (unscored cases match no
+  priority or category filter; unreadable cases appear only when nothing narrows the view);
+  plain links
   work without script. Query parameters are fixed codes and a bounded page number;
   anything else is refused, not guessed.
 - **Logs**: uvicorn runs with its access log, proxy headers and server header off.
@@ -303,8 +362,15 @@ dashboard only, or a dedicated loopback address that no other service uses.
 - **Sign-in lockout.** Any local process can send five wrong tokens and lock sign-in for
   30 s, repeatedly. That is a local denial of service, accepted for a single-analyst
   development tool; the token file's permissions remain the access control.
-- **Error codes.** An invalid filter (400) or case number (404) shows the generic
-  `snapshot_open_failed` code, not a request-specific one.
+- **Read-only.** Verdicts, watchlist entries and rechecks cannot be recorded from the
+  dashboard; the pages say where each is done. Pages change only when a new snapshot is
+  published.
+- **Warnings are not rules.** "Read with care" flags known misleading patterns; it does not
+  change a score, and the scoring refinement it points to is separate work.
+- **Look up is exact or substring matching** over at most 50 results per group, in memory.
+- **`--code-commit` is not checked by the exporter.** A value that is not a hex commit
+  (such as `abc1234-dirty`) is published, and the reader then refuses the snapshot as
+  `manifest_invalid`. Pass a plain commit id.
 
 ## Static preview
 
@@ -312,7 +378,9 @@ dashboard only, or a dedicated loopback address that no other service uses.
 python -m brandsentinel.dashboard.preview --snapshot-root /abs/path/to/root --out /abs/new/dir
 ```
 
-It writes `index.html` (the Queue), `overview.html`, one `case-N.html` per case and `static/fonts/` into a new directory
+It writes `index.html` (the Queue), `home.html` (the landing page), `today.html`, `overview.html`, `lookup.html` (which
+says that look-up needs the served dashboard), `watchlist.html`, `health.html`,
+`knowledge.html`, one `case-N.html` per case and `static/fonts/` into a new directory
 (files 0600) and makes no network request. It refuses to run as root and refuses an existing
 `--out`. A refused snapshot produces only an error page, and the command exits with the code
 above. `--allow-same-owner` accepts a `development` snapshot published by the developer's

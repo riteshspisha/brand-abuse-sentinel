@@ -4,6 +4,21 @@
       {% for value, word in f.priority_options %}<option value="{{ value }}"{% if value == f.priority %} selected{% endif %}>{{ word }}</option>{% endfor %}
     </select>
   </label>
+  <label>Evidence
+    <select name="evidence">
+      {% for value, word in f.evidence_options %}<option value="{{ value }}"{% if value == f.evidence %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Review
+    <select name="verdict">
+      {% for value, word in f.verdict_options %}<option value="{{ value }}"{% if value == f.verdict %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Brand
+    <select name="brand">
+      {% for value, word in f.brand_options %}<option value="{{ value }}"{% if value == f.brand %} selected{% endif %}>{{ word }}</option>{% endfor %}
+    </select>
+  </label>
   <label>Category
     <select name="category">
       {% for value, word in f.category_options %}<option value="{{ value }}"{% if value == f.category %} selected{% endif %}>{{ word }}</option>{% endfor %}
@@ -16,4 +31,5 @@
   </label>
   <input type="hidden" name="snapshot" value="{{ info.snapshot_id }}">
   <button type="submit">Apply</button>
+  {% if f.narrowed or f.show != "all" %}<a href="{{ links.queue() }}">Clear filters</a>{% endif %}
 </form>

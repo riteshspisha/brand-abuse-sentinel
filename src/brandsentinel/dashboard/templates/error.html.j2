@@ -6,5 +6,6 @@
   <h2 id="h-error" class="mono">{{ code }}</h2>
   <p>{{ message }}</p>
   {% if exit_code is not none %}<p class="muted">Exit code {{ exit_code }}. No data from the snapshot is shown.</p>{% endif %}
+  <p><a href="{{ links.today() }}">Go to Today</a></p>
 </section>
 {% endblock %}

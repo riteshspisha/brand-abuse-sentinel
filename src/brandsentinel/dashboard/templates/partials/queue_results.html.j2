@@ -1,28 +1,24 @@
 {% import "_macros.html.j2" as m %}
 {% macro rows_table(rows, caption) %}
 <div class="region" role="region" aria-label="{{ caption }}" tabindex="0">
-<table class="grid">
+<table class="grid queue">
   <caption>{{ caption }}</caption>
   <thead><tr>
-    <th scope="col">Case</th><th scope="col">Name</th><th scope="col">Priority</th><th scope="col" class="num">Score</th>
-    <th scope="col">Category</th><th scope="col">Name match</th><th scope="col">Sources</th><th scope="col">Engine labels and flags</th>
-    <th scope="col">Analyst verdict</th><th scope="col">Status</th><th scope="col">First and last seen</th><th scope="col">Scored at</th>
+    <th scope="col">Case</th><th scope="col">Name and how it was found</th><th scope="col">Priority</th>
+    <th scope="col">What was seen</th><th scope="col">Main reason and warnings</th>
+    <th scope="col">Analyst verdict</th><th scope="col">First seen</th>
   </tr></thead>
   <tbody>
   {% for r in rows %}
+    {% set xi = x.get(r.case_id) %}
     <tr>
       <th scope="row"><a href="{{ links.case(r.case_id) }}">#{{ r.case_id }}</a></th>
-      <td>{{ m.name(r.name) }}</td>
-      <td>{% if r.priority %}<span class="pri {{ r.priority_class }}">{{ m.code(r.priority) }}</span>{% else %}{{ m.mark(q.not_scored) }}{% endif %}</td>
-      <td class="num">{{ r.score }}</td>
-      <td>{{ m.code(r.category) if r.category else "" }}</td>
-      <td>{{ m.code(r.match_strength) }}</td>
-      <td>{{ m.chips(r.sources) }}</td>
-      <td>{{ m.chips(r.policy_labels + r.flags) }}</td>
+      <td>{{ m.name(r.name) }}{% if xi and xi.origin %}<br><span class="muted">{{ m.val(xi.origin) }}</span>{% endif %}</td>
+      <td>{% if r.priority %}{{ m.pri(r.priority, r.priority_class, r.verdict, V) }}<br><span class="muted">score <span class="num">{{ r.score }}</span> · {{ m.code(r.category) }}</span>{% else %}{{ m.mark(q.not_scored) }}{% endif %}</td>
+      <td>{% if xi %}{{ m.seen(xi) }}{% if xi.destination %}<br><span class="muted">to {{ m.code(xi.destination) }}</span>{% endif %}{% else %}<span class="muted">{{ m.chips(r.sources) }}</span>{% endif %}</td>
+      <td>{% if xi and xi.why %}{{ m.val(xi.why) }}{% elif r.priority %}{{ m.chips(r.policy_labels + r.flags) }}{% else %}<span class="muted">none yet</span>{% endif %}{{ m.cautions(xi) }}</td>
       <td>{% if r.verdict %}{{ m.code(r.verdict) }}{% else %}<span class="muted">No analyst verdict</span>{% endif %}</td>
-      <td>{{ m.code(r.status) }}</td>
-      <td>{{ m.time(r.first_seen) }}<br>{{ m.time(r.last_seen) }}</td>
-      <td>{% if r.priority %}{{ m.time(r.scored_at) }}{% else %}<span class="muted">not scored</span>{% endif %}</td>
+      <td>{{ m.time(r.first_seen) }}</td>
     </tr>
   {% endfor %}
   </tbody>
@@ -35,6 +31,7 @@
 {% endif %}
 <section aria-labelledby="h-scored">
   <h2 id="h-scored" class="eyebrow">Scored · {{ f.group_totals[0] if f else q.scored | length }}</h2>
+  <p class="note">In the engine's order: priority, then score. A dashed priority is provisional: no analyst has reviewed it.</p>
   {% if q.scored %}{{ rows_table(q.scored, "Scored cases, highest priority first") }}{% elif f and f.group_totals[0] %}<p class="muted">None on this page.</p>{% else %}<p class="muted">No scored cases in this snapshot.</p>{% endif %}
 </section>
 

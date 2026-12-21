@@ -19,10 +19,12 @@ import base64
 import hashlib
 from dataclasses import dataclass
 from importlib import resources
+from urllib.parse import quote
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from brandsentinel.dashboard import vocabulary as V
+from brandsentinel.dashboard.insight import GAP_WORDS
 from brandsentinel.dashboard.snapshot import ERRORS
 from brandsentinel.dashboard.views import CaseView, QueueView, SnapshotInfo
 
@@ -35,11 +37,29 @@ class StaticLinks:
 
     font_base: str = "static/fonts/"
 
+    def home(self) -> str:
+        return "home.html"
+
+    def today(self) -> str:
+        return "today.html"
+
     def queue(self, **params) -> str:  # a flat file cannot filter
         return "index.html"
 
     def overview(self, **params) -> str:
         return "overview.html"
+
+    def lookup(self, q: str = "") -> str:  # a flat file cannot search
+        return "lookup.html"
+
+    def watchlist(self, **params) -> str:
+        return "watchlist.html"
+
+    def health(self) -> str:
+        return "health.html"
+
+    def knowledge(self, anchor: str = "") -> str:
+        return "knowledge.html" + (f"#{anchor}" if anchor else "")
 
     def case(self, case_id: int) -> str:
         return f"case-{int(case_id)}.html"
@@ -54,13 +74,37 @@ class ServedLinks:
     font_base: str = "/static/fonts/"
     served: bool = True
 
+    @staticmethod
+    def _q(path: str, params: dict) -> str:
+        query = "&".join(
+            f"{k}={quote(str(v), safe='')}" for k, v in params.items() if v not in (None, "")
+        )
+        return path + (f"?{query}" if query else "")
+
+    def home(self) -> str:
+        return "/"
+
+    def today(self) -> str:
+        return "/today"
+
     def queue(self, **params) -> str:
-        query = "&".join(f"{k}={v}" for k, v in params.items() if v not in (None, ""))
-        return "/" + (f"?{query}" if query else "")
+        return self._q("/queue", params)
 
     def overview(self, **params) -> str:
-        query = "&".join(f"{k}={v}" for k, v in params.items() if v not in (None, ""))
-        return "/overview" + (f"?{query}" if query else "")
+        return self._q("/overview", params)
+
+    def lookup(self, q: str = "") -> str:
+        """`q` may be any recorded value; it is percent-encoded, never raw."""
+        return self._q("/lookup", {"q": q})
+
+    def watchlist(self, **params) -> str:
+        return self._q("/watchlist", params)
+
+    def health(self) -> str:
+        return "/health"
+
+    def knowledge(self, anchor: str = "") -> str:
+        return "/knowledge" + (f"#{anchor}" if anchor else "")
 
     def queue_partial(self) -> str:
         return "/partials/queue"
@@ -82,12 +126,21 @@ def _env() -> Environment:
 _ENV = _env()
 
 
-def stylesheet() -> str:
+def stylesheet(name: str = "dashboard.css") -> str:
     return (
         resources.files("brandsentinel.dashboard")
-        .joinpath("static/dashboard.css")
+        .joinpath(f"static/{name}")
         .read_text(encoding="utf-8")
     )
+
+
+def home_css(links: StaticLinks) -> str:
+    """The landing page's own dark stylesheet, inlined and hashed like the workspace's."""
+    return font_face(links) + stylesheet("home.css")
+
+
+def _sha(css: str) -> str:
+    return base64.b64encode(hashlib.sha256(css.encode("utf-8")).digest()).decode("ascii")
 
 
 def font_face(links: StaticLinks) -> str:
@@ -125,26 +178,27 @@ def _render(template: str, links, **context) -> str:
         links=links,
         served=getattr(links, "served", False),
         V=_VOCAB,
+        gap_words=GAP_WORDS,
         **context,
     )
 
 
 def served_csp() -> str:
-    """The header policy for the served dashboard: the same hashed inline stylesheet,
-    plus htmx from this origin and its same-origin requests."""
-    css = page_css(ServedLinks())
-    digest = base64.b64encode(hashlib.sha256(css.encode("utf-8")).digest()).decode("ascii")
+    """The header policy for the served dashboard: the hashed inline stylesheets (the
+    workspace's and the landing page's; each page inlines exactly one of them), plus htmx
+    from this origin and its same-origin requests."""
+    work, home = _sha(page_css(ServedLinks())), _sha(home_css(ServedLinks()))
     return (
         "default-src 'none'; "
-        f"style-src 'sha256-{digest}'; "
+        f"style-src 'sha256-{work}' 'sha256-{home}'; "
         "script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'none'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
 
 
-def render_queue_partial(view, filt, links) -> str:
+def render_queue_partial(view, filt, links, x=None) -> str:
     return _ENV.get_template("partials/queue_results.html.j2").render(
-        q=view, f=filt, links=links, served=True, V=_VOCAB
+        q=view, f=filt, links=links, served=True, V=_VOCAB, x=x or {}
     )
 
 
@@ -171,15 +225,64 @@ class _Vocab:
     engine_value: str = V.ENGINE_VALUE
     not_built: tuple[str, ...] = V.NOT_BUILT
     contract: str = V.CONTRACT
+    provisional: V.State = V.PROVISIONAL
+    priority_class: tuple = tuple(V.PRIORITY_CLASS.items())
 
 
 _VOCAB = _Vocab()
 
 
-def render_queue(view: QueueView, links=None, filt=None, attention: str = "") -> str:
+def render_queue(view: QueueView, links=None, filt=None, attention: str = "", x=None) -> str:
     return _render(
         "queue.html.j2", links or StaticLinks(), q=view, info=view.info, f=filt,
-        attention=attention,
+        attention=attention, x=x or {},
+    )  # fmt: skip
+
+
+def render_home(links=None) -> str:
+    """The public landing page: fixed text and a synthetic illustration, no snapshot data."""
+    links = links or StaticLinks()
+    css = home_css(links)
+    return _ENV.get_template("home.html.j2").render(
+        css=css, csp=csp_for(css), links=links, served=getattr(links, "served", False)
+    )
+
+
+def render_today(today, info, links=None, attention: str = "") -> str:
+    return _render("today.html.j2", links or StaticLinks(), t=today, info=info,
+                   attention=attention)  # fmt: skip
+
+
+def render_health(health, info, links=None, attention: str = "") -> str:
+    return _render("health.html.j2", links or StaticLinks(), h=health, info=info,
+                   attention=attention)  # fmt: skip
+
+
+def render_watchlist(watch, info, links=None, attention: str = "", sel=None) -> str:
+    return _render("watchlist.html.j2", links or StaticLinks(), w=watch, info=info,
+                   attention=attention, sel=sel)  # fmt: skip
+
+
+def render_lookup(found, pivots, info, links=None, attention: str = "", message: str = "") -> str:
+    return _render("lookup.html.j2", links or StaticLinks(), r=found, pivots=pivots, info=info,
+                   attention=attention, message=message)  # fmt: skip
+
+
+def render_knowledge(knowledge, info, links=None, attention: str = "") -> str:
+    return _render("knowledge.html.j2", links or StaticLinks(), k=knowledge, info=info,
+                   attention=attention)  # fmt: skip
+
+
+def render_not_found(links=None, info=None) -> str:
+    return _render("error.html.j2", links or StaticLinks(), info=info, code="not_found",
+                   message="There is no page at this address.", exit_code=None)  # fmt: skip
+
+
+def render_bad_request(links=None, info=None) -> str:
+    return _render(
+        "error.html.j2", links or StaticLinks(), info=info, code="request_invalid",
+        message="A parameter is outside its fixed set of values. Nothing was guessed.",
+        exit_code=None,
     )  # fmt: skip
 
 
@@ -189,10 +292,11 @@ def render_overview(view, links=None, attention: str = "") -> str:
     )
 
 
-def render_case(view: CaseView, links=None, attention: str = "") -> str:
+def render_case(view: CaseView, links=None, attention: str = "", x=None, nav=None) -> str:
     return _render(
-        "case.html.j2", links or StaticLinks(), c=view, info=view.info, attention=attention
-    )
+        "case.html.j2", links or StaticLinks(), c=view, info=view.info, attention=attention,
+        x=x, nav=nav,
+    )  # fmt: skip
 
 
 def render_missing_case(case_id: int, info: SnapshotInfo, links=None) -> str:
@@ -289,5 +393,54 @@ KNOWN_CLASSES = frozenset(
         "pager",
         "attention",
         "login",
+        "topbar",
+        "wordmark",
+        "tag",
+        "quick",
+        "asof",
+        "sr",
+        "lede",
+        "crumbs",
+        "case-name",
+        "rail-note",
+        "pri-prov",
+        "prov-word",
+        "seen",
+        "cautions",
+        "why",
+        "case-list",
+        "case-line",
+        "attn-list",
+        "events",
+        "next",
+        "tile-note",
+        "board",
+        "wide",
+        "tile-head",
+        "tile-word",
+        "two",
+        "glance",
+        "care",
+        "gaps",
+        "cmd",
+        "where",
+        "step",
+        "prose",
+        "toc",
+        "queue",
+        "solo",
+        *(
+            f"seen-{c}"
+            for c in (
+                "unscored",
+                "not_fetched",
+                "redirect",
+                "failed",
+                "error",
+                "script",
+                "empty",
+                "read",
+            )
+        ),
     }
 )

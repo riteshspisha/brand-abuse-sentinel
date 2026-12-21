@@ -102,23 +102,7 @@
   <p class="note">Social accounts are an inventory. Impersonating accounts are not monitored yet.</p>
 </section>
 
-<section aria-labelledby="h-ids">
-  <h2 id="h-ids" class="eyebrow">Registry entries · {{ o.identities | length + o.identities_more }}</h2>
-  {% if o.identities %}
-  <div class="region tall" role="region" aria-label="Registry entries" tabindex="0">
-  <table class="grid">
-    <caption>What the brand is known by, and where each entry came from.</caption>
-    <thead><tr><th scope="col">Entry</th><th scope="col">Kind</th><th scope="col">Detail</th><th scope="col">Brand</th><th scope="col">Status</th><th scope="col">Source</th><th scope="col">Recorded</th></tr></thead>
-    <tbody>
-    {% for i in o.identities %}
-      <tr><th scope="row">{{ m.code(i.value) }}</th><td>{{ i.kind }}</td><td>{{ m.val(i.detail) }}</td><td>{{ m.code(i.brand) }}</td><td>{{ m.code(i.status) }}</td><td>{{ m.code(i.source) }}</td><td class="day">{{ m.code(i.recorded_at) }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% if o.identities_more %}<p class="note">{{ o.identities_more }} more not shown.</p>{% endif %}
-  {% else %}<p class="muted">No domain, account, keyword or reference is registered.</p>{% endif %}
-</section>
+<p class="note">Every registry entry, with its source and status, is on the <a href="{{ links.watchlist() }}">Watchlist</a>.</p>
 
 <section aria-labelledby="h-trend">
   <h2 id="h-trend" class="eyebrow">New cases by day</h2>
@@ -137,45 +121,6 @@
 
 <section aria-labelledby="h-disc">
   <h2 id="h-disc" class="eyebrow">Discovery, all brands</h2>
-  <p class="page-sub">{{ o.names_total }} candidate names stored, {{ o.names_suppressed }} names suppressed as confirmed official. Names that match nothing are not kept as candidates.</p>
-  {% if o.sources %}
-  <div class="region" role="region" aria-label="Discovery sources" tabindex="0">
-  <table class="grid">
-    <caption>Sources that have recorded something in this store.</caption>
-    <thead><tr><th scope="col">Source</th><th scope="col" class="num">Candidate names</th><th scope="col">Last candidate</th><th scope="col">Feed last received</th></tr></thead>
-    <tbody>
-    {% for s in o.sources %}
-      <tr><th scope="row">{{ m.code(s.source) }}</th><td class="num">{{ s.candidates }}</td><td>{{ m.time(s.last_seen) }}</td><td>{% if s.last_message %}{{ m.time(s.last_message) }}{% else %}<span class="muted">not a live feed, or no record</span>{% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% else %}<p class="muted">No discovery source has recorded anything in this store.</p>{% endif %}
-  {% if o.targets %}
-  <div class="region" role="region" aria-label="Latest domain sweeps" tabindex="0">
-  <table class="grid">
-    <caption>Latest sweep of each domain.</caption>
-    <thead><tr><th scope="col">Target</th><th scope="col">Source</th><th scope="col">Result</th><th scope="col">Started</th><th scope="col" class="num">Registered variants</th><th scope="col" class="num">New since the sweep before</th></tr></thead>
-    <tbody>
-    {% for t in o.targets %}
-      <tr><th scope="row">{{ m.code(t.target) }}</th><td>{{ m.code(t.source) }}</td><td>{{ m.code(t.status) }}</td><td>{{ m.time(t.started) }}</td><td class="num">{{ t.registered }}</td><td class="num">{{ t.new }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
-  {% if o.gaps %}
-  <div class="region" role="region" aria-label="Coverage gaps" tabindex="0">
-  <table class="grid">
-    <caption>Periods a live feed was not received. Names from them are not recoverable.</caption>
-    <thead><tr><th scope="col">Source</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Length</th></tr></thead>
-    <tbody>
-    {% for g in o.gaps %}
-      <tr><th scope="row">{{ m.code(g.source) }}</th><td>{{ m.time(g.started) }}</td><td>{% if g.ended %}{{ m.time(g.ended) }}{% else %}still open at the snapshot{% endif %}</td><td>{{ g.length }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
+  <p class="page-sub">{{ o.names_total }} candidate names stored, {{ o.names_suppressed }} names suppressed as confirmed official. Names that match nothing are not kept as candidates. Sweeps, unresolved names, queued work and gaps are on <a href="{{ links.health() }}">Coverage &amp; Health</a>.</p>
 </section>
 {% endblock %}

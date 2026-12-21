@@ -53,6 +53,11 @@ RELATIONS = (
 # How far the evidence goes. Each external case is counted once, at its furthest step.
 STAGES = (
     ("name", "Name exists, no page read", "A similar name. What it serves is unknown."),
+    (
+        "unseen",
+        "Page answered, content not seen",
+        "An error answer, a page built by script or an empty page. Unknown, not benign.",
+    ),
     ("page", "Page read, no abuse evidence seen", "Not proof of benign use: see its known gaps."),
     ("abuse", "Abuse evidence recorded", "A rule found evidence. Suspected, not confirmed."),
     ("confirmed", "Labelled abusive by an analyst", "A person's verdict."),
@@ -199,12 +204,14 @@ def _hit_brands(text: str | None) -> set[str]:
     return {h["brand"] for h in hits if isinstance(h, dict) and isinstance(h.get("brand"), str)}
 
 
-def _stage(body: object, abuse: object, verdict: str | None) -> str:
+def _stage(body: object, abuse: object, verdict: str | None, seen: str = "read") -> str:
     if verdict == "abusive":
         return "confirmed"
     if abuse:
         return "abuse"
-    return "page" if body else "name"
+    if not body:
+        return "name"
+    return "page" if seen == "read" else "unseen"
 
 
 def _day(ts: float) -> str:
@@ -214,9 +221,13 @@ def _day(ts: float) -> str:
         return ""
 
 
-def build(snap: Snapshot, queue: QueueView) -> Overview:
-    """Read the snapshot once. `queue` is the Queue view already built from it."""
+def build(snap: Snapshot, queue: QueueView, insights: dict | None = None) -> Overview:
+    """Read the snapshot once. `queue` is the Queue view already built from it, and
+    `insights` the per-case reading of its evidence (built here when not given)."""
+    from brandsentinel.dashboard import insight as I
+
     conn = snap.conn
+    insights = I.build(snap) if insights is None else insights
     entries = conn.execute(
         "SELECT kind, brand, value, detail, status, suppresses, source, recorded_at"
         " FROM registry_entries ORDER BY id"
@@ -244,10 +255,12 @@ def build(snap: Snapshot, queue: QueueView) -> Overview:
                 (score_id,),
             ).fetchone()
         relation, owner = _relation(host, domains)
-        brands = (_hit_brands(hits) | {owner}) & known
+        x = insights.get(case_id)
+        found = set(x.brands) if x else set()
+        brands = (_hit_brands(hits) | found | {owner}) & known
         row = scored.get(case_id) or unscored.get(case_id)
         state = "scored" if case_id in scored else "unscored" if row else "unreadable"
-        stage = _stage(body, abuse, row.verdict if row else None)
+        stage = _stage(body, abuse, row.verdict if row else None, x.seen.code if x else "read")
         facts.append(
             CaseFact(case_id, relation, tuple(sorted(brands)), _day(first_seen), state, row, stage)
         )

@@ -15,7 +15,7 @@ from tests.detection_support import lab_registry, lab_site, scorer, seed_case
 from tests.unit.dashboard.snapshot_support import provenance
 
 from brandsentinel.dashboard import export as X
-from brandsentinel.dashboard import schema_dashboard_v2 as D
+from brandsentinel.dashboard import schema_dashboard_v3 as D
 from brandsentinel.dashboard.snapshot import open_snapshot
 
 

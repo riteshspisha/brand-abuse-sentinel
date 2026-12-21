@@ -75,7 +75,16 @@ UNREADABLE = State(
     "The stored row does not match what this version reads. Nothing is shown in its place.",
 )
 
+# PV5-ISHA addition: a score no analyst has reviewed is provisional, whatever its priority.
+PROVISIONAL = State(
+    "Provisional",
+    "dash",
+    "Set by the rules alone. No analyst has reviewed it, so it is not a finding.",
+)
+
 PV5_ADDITIONS = {
+    "provisional": "A scored case with no analyst verdict is marked provisional beside its "
+    "priority (owner instruction, PV5-ISHA), so a rule's ranking is never read as confirmed.",
     "decision.scored": "r7 §3.5 has provisional and final; deriving them needs pending-stage data "
     "(question E2). Until then a scored case says so with the half mark.",
     "unreadable": "A stored row this version cannot validate is named, not hidden or guessed.",
@@ -111,4 +120,62 @@ CAPTURED_NOTE = "Text captured from the page. Untrusted, shown as text."
 RECORDED_NOTE = "Recorded evidence as stored. Values may quote the page; shown as text."
 NOT_LIVE = "Not live."
 ENGINE_VALUE = "engine value"
-NOT_BUILT = ("Today", "Look up", "Watchlist", "Coverage & Health", "Knowledge Center")
+NOT_BUILT: tuple[str, ...] = ()
+
+# What an analyst can do, and where. "Here" means this dashboard, read-only.
+CAPABILITIES = (
+    (
+        "Rank and read cases, with every rule, point and evidence reference",
+        "Here",
+        "From the snapshot; scores are as stored.",
+    ),
+    (
+        "Find a name, address, name server, registrar or registry entry",
+        "Here",
+        "Look up searches this snapshot only. No record is not a statement about the name.",
+    ),
+    (
+        "See related cases (shared name server, address, registrar, destination)",
+        "Here",
+        "Shared hosting is common and is not proof of one operator.",
+    ),
+    (
+        "See what is watched and why",
+        "Here",
+        "Suggestions come from recorded evidence; nobody saved them.",
+    ),
+    (
+        "Record a verdict or answer a decision question",
+        "Command line",
+        "brandsentinel -c CONFIG cases label CASE --verdict VALUE --by NAME. The dashboard"
+        " cannot write; a label shows after the next snapshot.",
+    ),
+    (
+        "Check whether a name would match the registry",
+        "Command line",
+        "brandsentinel -c CONFIG match NAME. Offline; nothing is contacted.",
+    ),
+    (
+        "Look at a new name or read a page again",
+        "Needs approval",
+        "Contacts third parties: a separate, approved run (submit or a scoped run).",
+    ),
+    ("Add a name to a personal watchlist", "Not available", "No analyst write path exists yet."),
+    (
+        "Live updates",
+        "Not available",
+        "Pages show the last published snapshot. A new export replaces it within the refresh"
+        " interval.",
+    ),
+    (
+        "Monitor impersonating social accounts",
+        "Not available",
+        "Accounts in the registry are an inventory; no source finds lookalike accounts.",
+    ),
+    (
+        "Rescore or change the policy",
+        "Not here",
+        "cases rescore on the command line adds a new score row; stored scores are never"
+        " rewritten.",
+    ),
+)

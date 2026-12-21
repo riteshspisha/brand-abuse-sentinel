@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from brandsentinel.dashboard import overview
+from brandsentinel.dashboard import insight, overview, pages
 from brandsentinel.dashboard.config import DashboardConfig
 from brandsentinel.dashboard.snapshot import SNAPSHOT_ID, Snapshot, SnapshotError, open_snapshot
 from brandsentinel.dashboard.views import QueueView, queue_view
@@ -32,6 +32,14 @@ class Loaded:
     snapshot: Snapshot
     queue: QueueView  # built once: the snapshot never changes
     overview: overview.Overview
+    pages: pages.Pages | None = None
+
+    @property
+    def facets(self) -> dict:
+        """case id -> (what was seen, brand ids), for the Queue filters."""
+        brands = {f.case_id: f.brands for f in self.overview.facts}
+        seen = self.pages.items if self.pages else {}
+        return {cid: (i.x.seen.code, brands.get(cid, ())) for cid, i in seen.items()}
 
     @property
     def snapshot_id(self) -> str:
@@ -87,7 +95,9 @@ class SnapshotHolder:
                 return False
             try:
                 queue = queue_view(snap)
-                loaded = Loaded(snap, queue, overview.build(snap, queue))
+                found = insight.build(snap)
+                over = overview.build(snap, queue, found)
+                loaded = Loaded(snap, queue, over, pages.build(snap, queue, over, found))
             except Exception:  # a view that cannot be built: refuse the snapshot
                 with contextlib.suppress(Exception):
                     snap.close()

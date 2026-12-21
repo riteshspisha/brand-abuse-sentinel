@@ -33,8 +33,11 @@ candidates, kept outside the repository for review. The owner approved them the 
 the **provisional development registry**; every entry stays an unverified candidate. The
 [bounded sweep](../development/bounded-sweep.md) for I3 ran once, DNS only, and found 50 names.
 One approved [scoped run](../development/bounded-sweep.md#the-first-scoped-run) then looked at 15 of
-them, and the Overview, Queue and case pages show the result from a development snapshot. Some of
-those scores mislead and no analyst has reviewed a case, so I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
+them, and the dashboard's analyst pages (Today, Queue and case, Look up, Watchlist, Overview,
+Coverage & Health, Knowledge Center) show the result from a development snapshot. Some of those
+scores mislead: the pages mark every unreviewed priority as provisional and warn where a score
+rests on an error answer, a parked page or page words alone. No analyst has reviewed a case,
+so I3 to I5 are still open. It continues [PV5-1](../plans/2026-12-15-001-feat-pv5-1-served-queue-case-plan.md) and
 tracks 5 and 6 of the [roadmap alignment](../plans/2026-10-31-001-roadmap-alignment.md).
 
 **Goal:** one complete vertical slice on real data. Isha official website -> provisional

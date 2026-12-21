@@ -13,3 +13,13 @@
 {% macro snapshot_line(info, not_live) %}<p class="page-sub">Recorded at {{ time(info.created) }}, {{ info.age }} ago. {{ not_live }}</p>{% endmacro %}
 
 {% macro tree(nodes) %}<ul class="tree">{% for n in nodes %}<li><bdi class="v mono">{{ n.key }}</bdi>{% if n.text is not none %}: <bdi class="v mono">{{ n.text }}</bdi>{% endif %}{% if n.children %}{{ tree(n.children) }}{% endif %}{% if n.note %} <span class="note">({{ n.note }})</span>{% endif %}</li>{% endfor %}</ul>{% endmacro %}
+
+{# A priority with its review state: provisional (dashed) until an analyst gives a verdict. #}
+{% macro pri(priority, cls, verdict, V) %}{% if priority %}<span class="pri {{ cls }}{% if not verdict %} pri-prov{% endif %}">{{ code(priority) }}</span>{% if not verdict %} <span class="prov-word">Provisional</span>{% endif %}{% endif %}{% endmacro %}
+
+{% macro seen(x) %}{% if x %}<span class="seen seen-{{ x.seen.code }}">{{ x.seen.word }}</span>{% if x.http %} <span class="muted mono">{{ x.http }}</span>{% endif %}{% else %}<span class="muted">unknown</span>{% endif %}{% endmacro %}
+
+{% macro cautions(x) %}{% if x and x.cautions %}<ul class="cautions">{% for c in x.cautions %}<li>{{ c.word }}</li>{% endfor %}</ul>{% endif %}{% endmacro %}
+
+{# One compact case line, for lists on Today, Watchlist and Look up. `item` is pages.Item. #}
+{% macro case_line(item, links, V, note="") %}<li class="case-line"><a href="{{ links.case(item.row.case_id) }}">#{{ item.row.case_id }}</a> {{ name(item.row.name) }}{% if item.row.priority %} · {{ pri(item.row.priority, item.row.priority_class, item.row.verdict, V) }}{% else %} · <span class="muted">not scored yet</span>{% endif %} · {{ seen(item.x) }}{% if note or item.note %} · <span class="muted">{{ val(note or item.note) }}</span>{% endif %}{% if item.x.why %}<br><span class="why">{{ val(item.x.why) }}</span>{% endif %}{{ cautions(item.x) }}</li>{% endmacro %}

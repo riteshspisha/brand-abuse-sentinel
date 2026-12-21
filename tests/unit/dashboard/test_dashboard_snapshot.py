@@ -110,7 +110,10 @@ def test_the_phase2_allowlist_is_exactly_what_the_readers_use(published):
 
         snap.conn.set_authorizer(recording)
         queue = queue_view(snap)
-        overview.build(snap, queue)
+        from brandsentinel.dashboard import insight, pages
+
+        found = insight.build(snap)
+        pages.build(snap, queue, overview.build(snap, queue, found), found)
         for case_id in case_ids(queue):
             case_view(snap, case_id)
     assert not [s for s in seen if s[3] != sqlite3.SQLITE_OK]
@@ -439,7 +442,7 @@ def refused_any(root):
 
 
 def test_the_structure_constant_equals_the_ddl_and_is_a_subset_of_schema_v5(tmp_path):
-    from brandsentinel.dashboard import schema_dashboard_v2 as D
+    from brandsentinel.dashboard import schema_dashboard_v3 as D
     from brandsentinel.store.db import migrate
 
     c = sqlite3.connect(":memory:", isolation_level=None)

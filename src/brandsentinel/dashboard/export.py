@@ -19,7 +19,7 @@ The source is never opened by SQLite and never written:
    read, then the file's identity is checked again, the integrity and classification
    checks are repeated, and no `-wal`, `-shm` or `-journal` may have appeared. The bytes
    are loaded into an in-memory SQLite database with `deserialize`.
-4. The reduced tables (`schema_dashboard_v2`) are copied in batches into a new file under
+4. The reduced tables (`schema_dashboard_v3`) are copied in batches into a new file under
    `<root>/.incoming/<id>/`, then published (see `publish`).
 
 Publication (one exporter at a time, `flock` on `<root>/.lock`):
@@ -42,8 +42,10 @@ import errno
 import fcntl
 import hashlib
 import importlib.metadata
+import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -53,12 +55,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brandsentinel.dashboard import schema_dashboard_v2 as S
+from brandsentinel.dashboard import schema_dashboard_v3 as S
 from brandsentinel.dashboard.snapshot import FORMAT, PRODUCTION_PATHS, SNAPSHOT_ID
 
 MAX_SOURCE_BYTES = 512 * 1024 * 1024  # the closed store is read into memory (twice: bytes + db)
 MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
 MAX_GAPS = 50  # newest coverage gaps exported
+MAX_UNRESOLVED = 200  # names per sweep target
+MAX_RECHECKS = 500  # soonest first
+MAX_PER_CASE = 10  # matcher hits, addresses and name servers kept per case
+_HOST = re.compile(r"[a-z0-9_]([a-z0-9_.-]{0,251}[a-z0-9_.])?")
+_WORD = re.compile(r"[a-z0-9_.-]{1,40}")
 KEEP_NEWEST = 3
 KEEP_YOUNGER_THAN = 3600.0
 BATCH_ROWS = 500
@@ -199,6 +206,8 @@ class Provenance:
     package_version: str
     code_commit: str | None
     registry_rows: tuple[tuple, ...] = ()  # the registry's entries (DERIVED order)
+    policy_rows: tuple[tuple, ...] = ()  # the rules with their points in this policy
+    threshold_rows: tuple[tuple, ...] = ()
 
 
 def registry_rows(registry) -> tuple[tuple, ...]:
@@ -241,7 +250,8 @@ def provenance(policy_path: Path, registry_path: Path, code_commit: str | None) 
     except RegistryError as e:
         raise ExportError("export_registry_invalid") from e
     raw = policy_path.read_bytes()
-    version = yaml.safe_load(raw.decode("utf-8"))["version"]
+    policy = yaml.safe_load(raw.decode("utf-8"))
+    version, points = policy["version"], policy.get("points") or {}
     return Provenance(
         policy_version=str(version),
         policy_sha256=hashlib.sha256(raw).hexdigest(),
@@ -250,6 +260,12 @@ def provenance(policy_path: Path, registry_path: Path, code_commit: str | None) 
         package_version=importlib.metadata.version("brandsentinel"),
         code_commit=code_commit,
         registry_rows=registry_rows(registry),
+        policy_rows=tuple(
+            (r.id, r.kind, int(points[r.id]), r.summary)
+            for r in rules.RULES.values()
+            if r.id in points
+        ),
+        threshold_rows=tuple((str(k), int(v)) for k, v in (policy.get("thresholds") or {}).items()),
     )
 
 
@@ -263,6 +279,54 @@ def _json(text: str) -> dict:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _match(pattern: re.Pattern, value) -> str | None:
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _hosts(values) -> list[str]:
+    values = values if isinstance(values, list) else []
+    return [v for v in (_match(_HOST, x) for x in values[:MAX_PER_CASE]) if v]
+
+
+def _addresses(values) -> list[str]:
+    out = []
+    for value in (values if isinstance(values, list) else [])[:MAX_PER_CASE]:
+        with contextlib.suppress(ValueError):
+            out.append(str(ipaddress.ip_address(value)))
+    return out
+
+
+def _case_discovery(source: sqlite3.Connection) -> list[tuple]:
+    """How each case's name was last found: the matcher's hits and, from a sweep, the DNS
+    answers. Only codes, registry terms, host names and addresses are taken, each checked."""
+    found: dict[int, tuple] = {}
+    for case_id, name, at, match_json, context_json in source.execute(
+        "SELECT c.id, e.source, e.observed_at, e.match_json, e.context_json"
+        " FROM discovery_events e JOIN cases c ON c.candidate_id = e.candidate_id"
+        " ORDER BY e.observed_at, e.event_id"
+    ):
+        context, hits = _json(context_json), _json(match_json).get("hits")
+        dns = context.get("dns") if isinstance(context.get("dns"), dict) else {}
+        keep = [
+            {
+                k: h[k][:80]
+                for k in ("type", "keyword", "brand", "reason")
+                if isinstance(h.get(k), str)
+            }
+            for h in (hits if isinstance(hits, list) else [])[:MAX_PER_CASE]
+            if isinstance(h, dict)
+        ]
+        answers = {
+            "ns": _hosts(dns.get("dns_ns")),
+            "a": _addresses(dns.get("dns_a")) + _addresses(dns.get("dns_aaaa")),
+        }
+        found[case_id] = (
+            case_id, name, at, _match(_HOST, context.get("target")),
+            _match(_WORD, context.get("fuzzer")), json.dumps(keep), json.dumps(answers),
+        )  # fmt: skip
+    return list(found.values())
 
 
 def _derived(source: sqlite3.Connection, prov: Provenance) -> dict[str, list[tuple]]:
@@ -280,20 +344,42 @@ def _derived(source: sqlite3.Connection, prov: Provenance) -> dict[str, list[tup
         at = _json(state).get("last_message_at")
         if isinstance(at, int | float) and not isinstance(at, bool):
             sources.setdefault(name, [0, None, None, None])[3] = float(at)
-    targets = []
+    targets, unresolved = [], []
     for name, target, status, started, finished, detail in source.execute(
         "SELECT source, target, status, started_at, finished_at, detail_json FROM discovery_runs"
         " WHERE id IN (SELECT MAX(id) FROM discovery_runs WHERE target IS NOT NULL"
         " GROUP BY source, target) ORDER BY source, target"
     ):
         d = _json(detail)
-        counts = (_count(d.get("registered")), _count(d.get("new_count")))
+        counts = tuple(
+            _count(d.get(k))
+            for k in ("registered", "new_count", "permutations", "absent", "not_checked")
+        )
+        failed = d.get("unresolved") if isinstance(d.get("unresolved"), dict) else {}
+        unresolved += [
+            (name, target, host, _match(_WORD, why) or "reason not shown")
+            for host, why in sorted(failed.items())[:MAX_UNRESOLVED]
+            if _match(_HOST, host)
+        ]
         targets.append((name, target, status, started, finished, *counts))
     one = lambda sql: source.execute(sql).fetchone()[0]  # noqa: E731
     return {
         "registry_entries": list(prov.registry_rows),
         "discovery_sources": [(k, *v) for k, v in sorted(sources.items())],
         "discovery_targets": targets,
+        "unresolved_names": unresolved,
+        "case_discovery": _case_discovery(source),
+        "work_counts": source.execute(
+            "SELECT stage, status, COUNT(*), MIN(created_at) FROM jobs GROUP BY stage, status"
+        ).fetchall(),
+        "rechecks": source.execute(
+            "SELECT case_id, not_before FROM deferred_jobs WHERE reason = 'recheck'"
+            " AND case_id IN (SELECT id FROM cases)"
+            " GROUP BY case_id, not_before ORDER BY not_before LIMIT ?",
+            (MAX_RECHECKS,),
+        ).fetchall(),
+        "policy_rules": list(prov.policy_rows),
+        "policy_thresholds": list(prov.threshold_rows),
         "coverage_gaps": source.execute(
             "SELECT source, started_at, ended_at FROM coverage_gaps"
             " ORDER BY started_at DESC, id DESC LIMIT ?",
@@ -432,7 +518,7 @@ def build(
             "page_count": page_count,
             "integrity_check": "ok",
         },
-        "exporter": {"name": "brandsentinel-dashboard-export", "version": "2"},
+        "exporter": {"name": "brandsentinel-dashboard-export", "version": "3"},
     }
 
 

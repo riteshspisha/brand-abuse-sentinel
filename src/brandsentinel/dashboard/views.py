@@ -165,6 +165,8 @@ class QueueRow:
     flags: tuple[str, ...]
     verdict: str | None
     status: str
+    first_seen_ts: float = 0.0  # for counting by day; shown only through `first_seen`
+    scored_ts: float | None = None
 
 
 @dataclass(frozen=True)
@@ -227,6 +229,8 @@ def _row(c: CaseSummary) -> QueueRow:
         flags=_codes(c.flags),
         verdict=_v(c.verdict, 40) if c.verdict else None,
         status=_v(c.status, 40),
+        first_seen_ts=float(c.first_seen or 0.0),
+        scored_ts=float(c.scored_at) if c.scored_at else None,
     )
 
 
@@ -794,6 +798,15 @@ def _category_options() -> tuple[tuple[str, str], ...]:
 
 
 PRIORITY_OPTIONS = (("", "Any priority"), *((k, w) for k, w in V.PRIORITY_WORDS.items()))
+EVIDENCE_OPTIONS = (
+    ("", "Any evidence"), ("read", "Page read"), ("unseen", "Answered, content not seen"),
+    ("error", "Error answer"), ("redirect", "Redirect not followed"),
+    ("not_fetched", "No page request"), ("unscored", "Not looked at yet"),
+)  # fmt: skip
+VERDICT_OPTIONS = (("", "Any review state"), ("none", "No analyst verdict"),
+                   ("any", "Has an analyst verdict"))  # fmt: skip
+_BRAND = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_UNSEEN = frozenset({"error", "redirect", "script", "empty", "failed", "not_fetched"})
 
 
 class FilterError(ValueError):
@@ -806,6 +819,9 @@ class QueueFilter:
     category: str = ""
     show: str = "all"
     page: int = 1
+    brand: str = ""
+    evidence: str = ""
+    verdict: str = ""
     # Filled by `filter_queue`.
     total: int = 0
     group_totals: tuple[int, int, int] = (0, 0, 0)  # scored, unscored, unreadable (matching)
@@ -816,11 +832,14 @@ class QueueFilter:
     priority_options: tuple = PRIORITY_OPTIONS
     category_options: tuple = ()
     show_options: tuple = SHOW
+    evidence_options: tuple = EVIDENCE_OPTIONS
+    verdict_options: tuple = VERDICT_OPTIONS
+    brand_options: tuple = ()
 
     @classmethod
     def parse(cls, params) -> QueueFilter:
         """Only fixed codes and a bounded page number are accepted."""
-        allowed = {"priority", "category", "show", "page"}
+        allowed = {"priority", "category", "show", "page", "brand", "evidence", "verdict"}
         if set(params) - allowed or any(len(params.getlist(k)) > 1 for k in params):
             raise FilterError("unexpected parameter")
         priority = params.get("priority", "")
@@ -835,32 +854,64 @@ class QueueFilter:
             raise FilterError("show")
         if not page_text.isdigit() or not 1 <= int(page_text) <= 10_000:
             raise FilterError("page")
-        return cls(priority=priority, category=category, show=show, page=int(page_text))
+        brand = params.get("brand", "")
+        evidence = params.get("evidence", "")
+        verdict = params.get("verdict", "")
+        if brand and not _BRAND.fullmatch(brand):
+            raise FilterError("brand")
+        if evidence not in dict(EVIDENCE_OPTIONS):
+            raise FilterError("evidence")
+        if verdict not in dict(VERDICT_OPTIONS):
+            raise FilterError("verdict")
+        return cls(priority=priority, category=category, show=show, page=int(page_text),
+                   brand=brand, evidence=evidence, verdict=verdict)  # fmt: skip
+
+    @property
+    def narrowed(self) -> bool:
+        return bool(self.priority or self.category or self.brand or self.evidence or self.verdict)
 
     def params(self, page: int) -> dict:
         return {"priority": self.priority, "category": self.category,
-                "show": "" if self.show == "all" else self.show, "page": page}  # fmt: skip
+                "show": "" if self.show == "all" else self.show, "brand": self.brand,
+                "evidence": self.evidence, "verdict": self.verdict, "page": page}  # fmt: skip
 
 
-def _row_matches(r: QueueRow, f: QueueFilter, priority_code: dict) -> bool:
+def _row_matches(r: QueueRow, f: QueueFilter, priority_code: dict, facets=None) -> bool:
     if f.priority and priority_code.get(r.priority) != f.priority:
         return False
-    return not (f.category and r.category != f.category)
+    if f.category and r.category != f.category:
+        return False
+    if f.verdict and (r.verdict is None) != (f.verdict == "none"):
+        return False
+    seen, brands = (facets or {}).get(r.case_id, ("", ()))
+    if f.brand and f.brand not in brands:
+        return False
+    if f.evidence == "unseen":
+        return seen in _UNSEEN
+    return not (f.evidence and seen != f.evidence)
 
 
-def filter_queue(base: QueueView, f: QueueFilter) -> tuple[QueueView, QueueFilter]:
+def filter_queue(
+    base: QueueView, f: QueueFilter, facets: dict | None = None, brands: tuple = ()
+) -> tuple[QueueView, QueueFilter]:
     """Filter and page a Queue view that was built once for the snapshot. Scored, unscored
     and unreadable cases stay separate groups, in that order, and are paged together: a
     page holds at most PER_PAGE rows of all three, and the counts cover all three. Unscored
     and unreadable cases have no readable priority or category, so a priority or category
-    filter never matches them."""
+    filter never matches them. `facets` maps a case id to (what was seen, brand ids) for
+    the evidence and brand filters; `brands` are the (id, name) options."""
     import dataclasses
 
     words = {w: k for k, w in V.PRIORITY_WORDS.items()}
-    unfiltered = not f.priority and not f.category
-    scored = [r for r in base.scored if f.show in ("all", "scored") and _row_matches(r, f, words)]
-    unscored = list(base.unscored) if f.show in ("all", "unscored") and unfiltered else []
-    unreadable = list(base.unreadable) if f.show in ("all", "unreadable") and unfiltered else []
+    scored = [
+        r for r in base.scored if f.show in ("all", "scored") and _row_matches(r, f, words, facets)
+    ]
+    unscored = (
+        [r for r in base.unscored if _row_matches(r, f, words, facets)]
+        if f.show in ("all", "unscored") and not (f.priority or f.category)
+        else []
+    )
+    unreadable = list(base.unreadable) if f.show in ("all", "unreadable") and not f.narrowed else []
     rows = [(0, r) for r in scored] + [(1, r) for r in unscored] + [(2, u) for u in unreadable]
     total = len(rows)
     pages = max(1, -(-total // PER_PAGE))
@@ -883,5 +934,6 @@ def filter_queue(base: QueueView, f: QueueFilter) -> tuple[QueueView, QueueFilte
         prev=tuple(f.params(page - 1).items()) if page > 1 else (),
         next=tuple(f.params(page + 1).items()) if page < pages else (),
         category_options=_category_options(),
+        brand_options=(("", "Any brand"), *brands),
     )
     return view, filt

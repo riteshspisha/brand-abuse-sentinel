@@ -8,6 +8,7 @@ import re
 from html.parser import HTMLParser
 
 import pytest
+from markupsafe import escape
 
 from brandsentinel.dashboard import overview as O
 from brandsentinel.dashboard import render as R
@@ -177,3 +178,28 @@ def test_focus_rule_reflow_and_no_motion_in_the_stylesheet():
         px = float(value) * (16 if unit == "rem" else 1)
         assert px <= 320, (value, unit)
     assert "@media (forced-colors: active)" in css
+
+
+def test_the_landing_stylesheet_follows_the_same_inline_rules():
+    css = R.home_css(R.StaticLinks())
+    assert str(escape(css)) == css  # inlined and hashed: escaping must not change it
+    assert not re.search(r"\b(animation|transition)(-[a-z-]+)?\s*:", css)
+    assert ":focus-visible" in css
+    rules = re.sub(r"@media \([^)]*\)", "", css)
+    for value, unit in re.findall(r"(?<![-\w])(?:min-|max-)?width:\s*([0-9.]+)(px|rem)", rules):
+        assert float(value) * (16 if unit == "rem" else 1) <= 320, (value, unit)
+
+
+def test_the_landing_page_has_one_h1_landmarks_and_labels_its_illustration():
+    html = R.render_home()
+    assert html.count("<h1") == 1 and "<main" in html and 'aria-label="On this page"' in html
+    assert "Illustration · synthetic · not live telemetry" in html
+    assert 'href="today.html"' in html  # the static preview links into its own pages
+    # The static file has no script (its CSP allows none); served, it loads home.js.
+    assert "<script" not in html and "Content-Security-Policy" in html
+    served = R.render_home(R.ServedLinks())
+    assert served.count('<script src="/static/home.js" defer></script>') == 1
+    # Motion controls stay hidden until the script runs; without it the picture is still.
+    assert 'data-motion="" hidden>Play motion<' in served
+    assert 'data-story="" data-name="donate-lumina[.]test" hidden' in served
+    assert "Synthetic name · not a recorded case · not live" in served

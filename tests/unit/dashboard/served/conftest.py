@@ -53,4 +53,4 @@ def login(served) -> None:
         headers={"origin": ORIGIN, "sec-fetch-site": "same-origin"},
     )  # fmt: skip
     assert r.status_code == 303, r.text
-    assert r.headers["location"] == "/"
+    assert r.headers["location"] == "/today"

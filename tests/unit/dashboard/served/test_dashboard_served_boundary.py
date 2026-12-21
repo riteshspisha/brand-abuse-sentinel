@@ -4,6 +4,8 @@ entry point refusing before it binds anything."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -14,14 +16,15 @@ import time
 from html.parser import HTMLParser
 
 import pytest
-from tests.unit.dashboard.served.conftest import login
+from tests.unit.dashboard.served.conftest import ORIGIN, login
 from tests.unit.dashboard.snapshot_support import make_snapshot
 from tests.unit.dashboard.test_dashboard_render import LRI, NUL, PAYLOADS, RLO, ZWJ, _inject
 
 from brandsentinel.dashboard import render as R
 
 SERVED_HREF = re.compile(
-    r"^(/|/overview(\?brand=[a-z0-9-]+)?|/cases/\d+|/login|#main|/\?[A-Za-z0-9_=&%.-]*)$"
+    r"^(/|/overview(\?brand=[a-z0-9-]+)?|/cases/\d+|/login|#main|/queue(\?[A-Za-z0-9_=&%.-]*)?"
+    r"|/today|/lookup(\?q=[A-Za-z0-9_%.-]*)?|/watchlist|/health|/knowledge(#h-[a-z-]+)?|#h-[a-z-]+)$"
 )
 
 
@@ -84,8 +87,13 @@ def test_the_served_queue_and_partial_keep_links_on_this_origin(served):
     login(served)
     c = served["client"]
     for html in (
-        c.get("/").text,
+        c.get("/today").text,
+        c.get("/queue").text,
         c.get("/overview").text,
+        c.get("/health").text,
+        c.get("/watchlist").text,
+        c.get("/lookup?q=lumina").text,
+        c.get("/knowledge").text,
         c.get(f"/partials/queue?snapshot={_sid(served)}", headers={"hx-request": "true"}).text,
     ):
         s = Shape()
@@ -269,10 +277,10 @@ def test_the_filter_pushes_the_queue_url_not_the_partial(served):
     c = served["client"]
     hx = {"hx-request": "true"}
     for query, pushed in [
-        ("priority=P1&category=&show=all", "/?priority=P1"),
-        ("show=unscored", "/?show=unscored"),
-        ("", "/"),
-        ("priority=P1&page=1", "/?priority=P1"),
+        ("priority=P1&category=&show=all", "/queue?priority=P1"),
+        ("show=unscored", "/queue?show=unscored"),
+        ("", "/queue"),
+        ("priority=P1&page=1", "/queue?priority=P1"),
     ]:
         r = c.get(f"/partials/queue?{query}&snapshot={_sid(served)}", headers=hx)
         assert r.status_code == 200
@@ -291,7 +299,7 @@ def test_a_partial_for_another_snapshot_reloads_the_page_instead_of_mixing(serve
     login(served)
     c = served["client"]
     hx = {"hx-request": "true"}
-    page = c.get("/").text
+    page = c.get("/queue").text
     old = re.search(r'name="snapshot" value="([^"]+)"', page).group(1)
     assert old == _sid(served)
     make_snapshot(served["store"].conn, served["root"], created_at=1_800_000_100.0)
@@ -305,5 +313,50 @@ def test_a_partial_for_another_snapshot_reloads_the_page_instead_of_mixing(serve
     assert r.status_code == 200 and "hx-refresh" not in r.headers and 'href="/cases/' in r.text
     # A full page ignores the parameter (the form also works without script), and the
     # pushed URL never carries it.
-    assert c.get(f"/?priority=P1&snapshot={old}").status_code == 200
-    assert r.headers["hx-push-url"] == "/?priority=P1"
+    assert c.get(f"/queue?priority=P1&snapshot={old}").status_code == 200
+    assert r.headers["hx-push-url"] == "/queue?priority=P1"
+
+
+def test_the_landing_page_is_public_and_shows_no_workspace_data(served):
+    c = served["client"]
+    r = c.get("/")  # no session
+    assert r.status_code == 200
+    html = r.text
+    assert "See the impersonation." in html and "not live telemetry" in html
+    token = served["tokens"].path.read_text().strip()
+    snapshot_id = served["holder"].current.snapshot_id
+    names = [n for (n,) in served["store"].conn.execute("SELECT name FROM candidates")]
+    for secret in (token, snapshot_id, str(served["tokens"].path), served["config"].snapshot_root,
+                   *names, *(n.replace(".", "[.]") for n in names)):  # fmt: skip
+        assert secret not in html
+    assert "<form" not in html and "<img" not in html
+    # One script: the landing page's own motion, from this origin, never inline.
+    assert re.findall(r"<script[^>]*>", html) == ['<script src="/static/home.js" defer>']
+    assert "</script>" in html and html.count("<script") == 1
+    js = c.get("/static/home.js")  # public like every static file, and without a session
+    assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    for banned in ("innerHTML", "eval(", "fetch(", "XMLHttpRequest", "localStorage",
+                   "sessionStorage", "document.cookie", "http://", "https://"):  # fmt: skip
+        code = "\n".join(x for x in js.text.splitlines() if not x.lstrip().startswith("//"))
+        assert banned not in code.replace("http://www.w3.org/2000/svg", ""), banned
+    s = Shape()
+    s.feed(html)
+    assert set(s.hrefs) <= {"#main", "#how", "#safety", "#real", "/today", "/knowledge"}, s.hrefs
+    # The one inline stylesheet is the landing page's, and the header allows it by hash.
+    css = re.search(r"<style>(.*?)</style>", html, re.S).group(1)
+    digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
+    assert css == R.home_css(R.ServedLinks()) and f"'sha256-{digest}'" in r.headers[
+        "content-security-policy"]  # fmt: skip
+    assert "unsafe" not in r.headers["content-security-policy"]
+
+
+def test_only_the_landing_page_is_public(served):
+    c = served["client"]
+    for path in ("/today", "/queue", "/overview", "/lookup?q=x", "/watchlist", "/health",
+                 "/knowledge", "/cases/1", "/nope", "/index.html"):  # fmt: skip
+        r = c.get(path)
+        assert r.status_code == 303 and r.headers["location"] == "/login", path
+    assert c.get("/partials/queue", headers={"hx-request": "true"}).status_code == 401
+    assert c.get("/", headers={"host": "localhost:8765"}).status_code == 421
+    assert c.get("/", headers={"sec-fetch-site": "same-site"}).status_code == 403
+    assert c.post("/", headers={"origin": ORIGIN}).status_code == 405

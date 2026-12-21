@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from brandsentinel.dashboard import overview as O
+from brandsentinel.dashboard import pages as PG
 from brandsentinel.dashboard import render as R
 from brandsentinel.dashboard.config import DashboardConfig
 from brandsentinel.dashboard.holder import SnapshotHolder
@@ -28,12 +29,15 @@ from brandsentinel.dashboard.views import FilterError, QueueFilter, case_view, f
 
 LINKS = R.ServedLinks()
 PUBLIC = ("/login", "/healthz", "/readyz", "/static/")
+# Exact public paths: the landing page shows fixed text only, never snapshot data.
+PUBLIC_EXACT = ("/",)
 MAX_QUERY = 512
 MAX_LOGIN_BODY = 1024
 STATIC = {
     "fonts/Geist-Variable.woff2": ("static/fonts/Geist-Variable.woff2", "font/woff2"),
     "fonts/GeistMono-Variable.woff2": ("static/fonts/GeistMono-Variable.woff2", "font/woff2"),
     "htmx.min.js": ("static/htmx.min.js", "text/javascript; charset=utf-8"),
+    "home.js": ("static/home.js", "text/javascript; charset=utf-8"),  # landing page only
 }
 
 
@@ -111,7 +115,9 @@ class Guard:
                 return 413, "Request too large", None
         elif "content-length" in headers and headers["content-length"] != "0":
             return 413, "No request body is accepted", None
-        if any(path == p or (p.endswith("/") and path.startswith(p)) for p in PUBLIC):
+        if path in PUBLIC_EXACT or any(
+            path == p or (p.endswith("/") and path.startswith(p)) for p in PUBLIC
+        ):
             return None
         if not self.sessions.valid(_cookie(headers.get("cookie", ""), self.cookie)):
             if headers.get("hx-request"):
@@ -136,6 +142,8 @@ def build_app(
     config: DashboardConfig, holder: SnapshotHolder, tokens: LoginTokens, sessions: Sessions
 ):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_exception_handler(404, lambda request, exc: HTMLResponse(
+        R.render_not_found(LINKS), status_code=404))  # fmt: skip
 
     def page(html: str, status: int = 200) -> HTMLResponse:
         return HTMLResponse(html, status_code=status)
@@ -156,7 +164,7 @@ def build_app(
                 QueryParams([(k, v) for k, v in params.multi_items() if k != "snapshot"])
             )
         except FilterError:
-            return None, None, page(R.render_error("snapshot_open_failed", LINKS), 400), ""
+            return None, None, page(R.render_bad_request(LINKS), 400), ""
         with holder.lock:
             cur = holder.current
             if cur is None:
@@ -165,23 +173,28 @@ def build_app(
                 stale = Response(status_code=200)
                 stale.headers["hx-refresh"] = "true"  # reload the whole page on one snapshot
                 return None, None, stale, ""
-            view, filt = filter_queue(cur.queue, f)
+            known = {b.id: b.name for b in cur.overview.brands}
+            if f.brand and f.brand not in known:
+                return None, None, page(R.render_bad_request(LINKS), 400), ""
+            view, filt = filter_queue(cur.queue, f, cur.facets, tuple(known.items()))
+            x = {cid: i.x for cid, i in cur.pages.items.items()} if cur.pages else {}
             attention = holder.attention()
-        return view, filt, None, attention
+        return view, filt, None, (attention, x)
 
     async def queue(request: Request):
-        view, filt, failure, attention = queue_parts(request)
+        view, filt, failure, extra = queue_parts(request)
         if failure:
             return failure
-        return page(R.render_queue(view, LINKS, filt, attention=attention))
+        attention, x = extra
+        return page(R.render_queue(view, LINKS, filt, attention=attention, x=x))
 
     async def queue_partial(request: Request):
         if request.headers.get("hx-request") != "true":
             return PlainTextResponse("Partial requests come from the Queue page", 400)
-        view, filt, failure, _ = queue_parts(request, partial=True)
+        view, filt, failure, extra = queue_parts(request, partial=True)
         if failure:
             return failure
-        response = page(R.render_queue_partial(view, filt, LINKS))
+        response = page(R.render_queue_partial(view, filt, LINKS, x=extra[1]))
         # The form pushes a history entry: name the Queue page, not this partial, so that a
         # reload or Back shows the page. Built from the validated filter, never the raw query.
         response.headers["hx-push-url"] = LINKS.queue(
@@ -200,24 +213,84 @@ def build_app(
             attention = holder.attention()
         one = len(params.getlist("brand")) <= 1 and not set(params) - {"brand"}
         if not one or (brand and brand not in base.brand_ids):
-            return page(R.render_error("snapshot_open_failed", LINKS), 400)
+            return page(R.render_bad_request(LINKS), 400)
         view = O.select(base, brand, created_at=created)
         return page(R.render_overview(view, LINKS, attention=attention))
 
     async def case(request: Request):
         case_id = request.path_params["case_id"]
         if not 0 < case_id < 2**53:
-            return page(R.render_error("snapshot_open_failed", LINKS), 404)
+            return page(R.render_not_found(LINKS), 404)
+        if request.url.query:
+            return page(R.render_bad_request(LINKS), 400)
         with holder.lock:
             cur = holder.current
             if cur is None:
                 return no_snapshot()
             view = case_view(cur.snapshot, case_id)
             info = cur.queue.info
+            item = cur.pages.items.get(case_id) if cur.pages else None
+            nav = PG.case_nav(cur.pages, case_id) if cur.pages else None
             attention = holder.attention()
         if view is None:
             return page(R.render_missing_case(case_id, info, LINKS), 404)
-        return page(R.render_case(view, LINKS, attention=attention))
+        return page(
+            R.render_case(view, LINKS, attention=attention, x=item.x if item else None, nav=nav)
+        )
+
+    def simple(render, attr):
+        """A page with no parameters, built from the snapshot's Pages."""
+
+        async def handler(request: Request):
+            if request.url.query:
+                return page(R.render_bad_request(LINKS), 400)
+            with holder.lock:
+                cur = holder.current
+                if cur is None:
+                    return no_snapshot()
+                model, info = getattr(cur.pages, attr), cur.queue.info
+                attention = holder.attention()
+            return page(render(model, info, LINKS, attention=attention))
+
+        return handler
+
+    async def lookup(request: Request):
+        params = QueryParams(request.url.query)
+        if set(params) - {"q"} or len(params.getlist("q")) > 1:
+            return page(R.render_bad_request(LINKS), 400)
+        raw = params.get("q", "")
+        with holder.lock:
+            cur = holder.current
+            if cur is None:
+                return no_snapshot()
+            info, pages_ = cur.queue.info, cur.pages
+            attention = holder.attention()
+        message = ""
+        try:
+            found = PG.search(pages_, raw) if raw.strip() else None
+        except PG.QueryError:
+            found, message = None, "Enter a name, an address or a word of at most 253 characters."
+        html = R.render_lookup(
+            found, pages_.pivots, info, LINKS, attention=attention, message=message
+        )
+        return page(html, 400 if message else 200)
+
+    async def watchlist(request: Request):
+        params = QueryParams(request.url.query)
+        if set(params) - {"brand", "kind"} or any(len(params.getlist(k)) > 1 for k in params):
+            return page(R.render_bad_request(LINKS), 400)
+        brand, kind = params.get("brand", ""), params.get("kind", "")
+        with holder.lock:
+            cur = holder.current
+            if cur is None:
+                return no_snapshot()
+            watch, info = cur.pages.watch, cur.queue.info
+            brands = tuple((b.id, b.name) for b in cur.overview.brands)
+            attention = holder.attention()
+        if (brand and brand not in dict(brands)) or (kind and kind not in watch.identity_kinds):
+            return page(R.render_bad_request(LINKS), 400)
+        sel = {"brand": brand, "kind": kind, "brands": brands}
+        return page(R.render_watchlist(watch, info, LINKS, attention=attention, sel=sel))
 
     async def static(request: Request):
         entry = STATIC.get(request.path_params["name"])
@@ -245,12 +318,19 @@ def build_app(
         if len(token) != 1 or not tokens.consume(token[0].strip()):
             return login_form("Sign-in failed. Use the current token.", 403)
         sid = sessions.create()
-        response = RedirectResponse("/", status_code=303)
+        response = RedirectResponse("/today", status_code=303)
         response.set_cookie(
             cookie_name(config), sid, max_age=int(config.session_seconds), path="/",
             httponly=True, samesite="strict", secure=False,
         )  # fmt: skip
         return response
+
+    home_html = R.render_home(LINKS)  # fixed content: rendered once
+
+    async def home(request: Request):
+        if request.url.query:
+            return page(R.render_bad_request(LINKS), 400)
+        return page(home_html)
 
     async def healthz(request: Request):
         return PlainTextResponse("ok")
@@ -261,8 +341,14 @@ def build_app(
         return PlainTextResponse("ready" if ready else "no valid snapshot", 200 if ready else 503)
 
     # Starlette routes: GET also answers HEAD.
-    app.add_route("/", queue, methods=["GET"])
+    app.add_route("/", home, methods=["GET"])
+    app.add_route("/today", simple(R.render_today, "today"), methods=["GET"])
+    app.add_route("/queue", queue, methods=["GET"])
     app.add_route("/overview", overview, methods=["GET"])
+    app.add_route("/lookup", lookup, methods=["GET"])
+    app.add_route("/watchlist", watchlist, methods=["GET"])
+    app.add_route("/health", simple(R.render_health, "health"), methods=["GET"])
+    app.add_route("/knowledge", simple(R.render_knowledge, "knowledge"), methods=["GET"])
     app.add_route("/partials/queue", queue_partial, methods=["GET"])
     app.add_route("/cases/{case_id:int}", case, methods=["GET"])
     app.add_route("/static/{name:path}", static, methods=["GET"])

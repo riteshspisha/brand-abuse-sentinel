@@ -13,28 +13,46 @@
 <title>{% block title %}BrandSentinel{% endblock %} · BrandSentinel</title>
 <style>{{ css }}</style>
 </head>
-<body>
+<body{% block body_attrs %}{% endblock %}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="page-head">
-  <p class="eyebrow">BrandSentinel · analyst workspace</p>
+  <div class="topbar">
+    <p class="wordmark"><a href="{{ links.home() }}">BrandSentinel</a> <span class="tag">analyst workspace · read-only</span></p>
+    {% if served and info %}
+    <form class="quick" method="get" action="{{ links.lookup() }}" role="search">
+      <label for="quick-q" class="sr">Look up a name, address or word</label>
+      <input id="quick-q" name="q" type="search" maxlength="253" placeholder="Look up a name or address" autocomplete="off">
+      <button type="submit">Look up</button>
+    </form>
+    {% endif %}
+    {% if info %}<p class="asof"><span class="mark mk-hollow" aria-hidden="true"></span> Data as of {% if info.created.datetime %}<time datetime="{{ info.created.datetime }}">{{ info.created.text }}</time>{% else %}unknown{% endif %} · {{ info.age }} old · {{ V.not_live }}</p>{% endif %}
+  </div>
   {% if attention %}<p class="attention" role="status">{{ attention }}</p>{% endif %}
   {% if info %}
-  <p class="banner{% if info.mode == 'development' %} banner-dev{% endif %}">{{ info.banner }}{% if info.same_owner_allowed %} Same-owner check relaxed for development.{% endif %}</p>
+  <p class="banner{% if info.mode == 'development' %} banner-dev{% endif %}">{{ info.banner }}{% if info.same_owner_allowed %} Same-owner check relaxed for development.{% endif %} Scores are provisional until an analyst reviews them.</p>
   {% endif %}
 </header>
+{% block nav %}
 <nav class="rail" aria-label="Sections">
   <p class="rail-group">Work</p>
   <ul>
-    <li><a href="{{ links.overview() }}"{% block nav_overview %}{% endblock %}>Overview</a></li>
+    <li><a href="{{ links.today() }}"{% block nav_today %}{% endblock %}>Today</a></li>
     <li><a href="{{ links.queue() }}"{% block nav_queue %}{% endblock %}>Queue</a></li>
+    <li><a href="{{ links.lookup() }}"{% block nav_lookup %}{% endblock %}>Look up</a></li>
+    <li><a href="{{ links.watchlist() }}"{% block nav_watch %}{% endblock %}>Watchlist</a></li>
   </ul>
-  <p class="rail-group">Not built yet</p>
-  <ul class="rail-planned">
-    {% for item in V.not_built %}
-    <li>{{ item }}</li>
-    {% endfor %}
+  <p class="rail-group">Monitor</p>
+  <ul>
+    <li><a href="{{ links.overview() }}"{% block nav_overview %}{% endblock %}>Overview</a></li>
+    <li><a href="{{ links.health() }}"{% block nav_health %}{% endblock %}>Coverage &amp; Health</a></li>
   </ul>
+  <p class="rail-group">Learn</p>
+  <ul>
+    <li><a href="{{ links.knowledge() }}"{% block nav_knowledge %}{% endblock %}>Knowledge Center</a></li>
+  </ul>
+  <p class="rail-note">Read-only. Verdicts are recorded on the command line; see the Knowledge Center.</p>
 </nav>
+{% endblock %}
 <main id="main" class="page" tabindex="-1">
 {% block main %}{% endblock %}
 </main>

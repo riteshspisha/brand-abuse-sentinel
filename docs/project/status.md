@@ -30,7 +30,7 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | CLI guard, production-store enforcement, bytecode-write prevention (B1–B3) | yes | yes | yes | n/a | the live store has not been opened by this release |
 | Image approval, activation and creation by ID (U13, U14) | yes | yes | yes (proxy running) | n/a | |
 | Analyst render request, render explanations, job telemetry, `--until-idle` (M8) | yes | yes | yes | no | analyst budget 0 in production |
-| Analyst dashboard: snapshot, Overview, Queue and case (PV5) | **no** (local branch) | yes | no | no | synthetic data only; a closed development store ([page](../development/dashboard.md)) |
+| Analyst dashboard: snapshot, Today, Queue and case, Look up, Watchlist, Overview, Coverage & Health, Knowledge Center (PV5) | **no** (local branch) | yes | no | no | read-only; synthetic data and a closed development store ([page](../development/dashboard.md)) |
 | Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (one approved run on two real pages) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
 | Bounded lookalike sweep (PV5-ISHA) | **no** (local branch) | yes (one approved DNS-only run) | no | no | queries an exact, approved list of names ([page](../development/bounded-sweep.md)) |
 | Scoped enrichment, `run --scope` (PV5-ISHA) | **no** (local branch) | yes (one approved run of 15 names) | no | no | looks at chosen names within exact names and hard budgets ([page](../development/bounded-sweep.md#3-look-at-chosen-names)) |
