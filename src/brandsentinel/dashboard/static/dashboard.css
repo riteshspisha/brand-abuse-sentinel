@@ -206,6 +206,12 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
 .quick { display: flex; gap: 0.375rem; margin: 0 0 0 auto; flex: 0 1 22rem; }
 .quick input { flex: 1 1 auto; min-width: 0; }
 .asof { margin: 0; color: var(--text-2); font-size: 0.8125rem; white-space: nowrap; }
+/* Feed indicator (feed.js): the state is in the words; hue only marks attention. */
+#feed { white-space: normal; max-width: 72ch; }
+.feed-live { color: var(--text-2); }
+.feed-warn { color: var(--attn); }
+.feed-off { color: var(--text-3); }
+.feed-reload { font-size: 0.75rem; padding: 0 0.375rem; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .lede { color: var(--text-2); max-width: 90ch; margin: 0.25rem 0 0.75rem; }
 .crumbs { margin: 0 0 0.25rem; color: var(--text-2); }

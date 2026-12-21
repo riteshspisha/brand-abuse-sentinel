@@ -4,8 +4,9 @@
         --policy config/policy.yaml --registry registry/lab-overlay.yaml [--mode development]
 
 It exports a **closed, idle development store**: one that no process has open, so it has
-no `-wal` or `-shm` file. Exporting a store that is being written (the live pipeline) is
-deferred to PV5-2, which needs engineering review of the store-opening rules.
+no `-wal` or `-shm` file. A development store that a running pipeline holds open is read
+by `open_live_store` (used by the automatic feed, `dashboard.feed`): SQLite's read-only
+online backup copies it into memory inside one read transaction (see that function).
 
 The source is never opened by SQLite and never written:
 
@@ -52,6 +53,7 @@ import sqlite3
 import stat
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -181,10 +183,7 @@ def open_closed_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES
         raise ExportError("export_source_schema", "unknown journal mode in the header")
     conn = sqlite3.connect(":memory:", isolation_level=None)
     try:
-        conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
-        conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
-        conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
-        conn.setconfig(sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+        _harden(conn)
         conn.deserialize(bytes(data))
         del data
         conn.execute("PRAGMA query_only = ON")
@@ -192,6 +191,99 @@ def open_closed_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES
         conn.close()
         raise ExportError("export_source_schema", type(e).__name__) from e
     return conn
+
+
+def _harden(conn: sqlite3.Connection) -> None:
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+
+
+def _regular_single(dir_fd: int, name: str) -> os.stat_result | None:
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid():
+        raise ExportError("export_store_integrity", f"{name} is not a single-link file of ours")
+    return st
+
+
+def open_live_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES):
+    """A consistent in-memory copy of a development store that a running pipeline holds
+    open (WAL mode: `-wal` and `-shm` present). Never the production store.
+
+    The same path, root and classification checks as `open_closed_store` run before and
+    after. The database, `-wal` and `-shm` must be single-link regular files owned by this
+    account. SQLite opens the database read-only (`mode=ro`, defensive, no triggers or
+    views) and the online backup API copies every page in **one** step, so the copy is
+    one committed state: a WAL reader sees a fixed snapshot while the writer goes on, and
+    is never blocked. As every WAL reader does, it takes a read mark in `-shm`; it writes
+    nothing else and never checkpoints. A rollback `-journal` (a write in progress outside
+    WAL) is refused as busy. Afterwards the database must still be the same file."""
+    if os.geteuid() == 0:
+        raise ExportError("export_refused_root")
+    if not os.path.isabs(data_dir) or any(p in (".", "..") for p in data_dir.split("/")):
+        raise ExportError("export_bad_path", "the data directory must be absolute")
+    path = Path(data_dir)
+    _store_checks(path)
+    try:
+        dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as e:
+        raise ExportError("export_bad_path", f"cannot open the data directory ({e.errno})") from e
+    try:
+        if f"{DB_NAME}-journal" in _siblings(dir_fd):
+            raise ExportError("export_source_busy", "a rollback journal is present")
+        before = _regular_single(dir_fd, DB_NAME)
+        wal = _regular_single(dir_fd, f"{DB_NAME}-wal")
+        shm = _regular_single(dir_fd, f"{DB_NAME}-shm")
+        if before is None:
+            raise ExportError("export_bad_path", "no database")
+        if wal is None or shm is None:  # only an open WAL store is read live
+            raise ExportError("export_source_busy", "not a store held open in WAL mode")
+        if before.st_size + wal.st_size > max_source_bytes:
+            raise ExportError("export_source_too_large", f"over {max_source_bytes} bytes")
+    finally:
+        os.close(dir_fd)
+    uri = "file:" + urllib.parse.quote(str(path / DB_NAME)) + "?mode=ro"
+    mem = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        src = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5.0)
+        try:
+            _harden(src)
+            src.execute("PRAGMA query_only = ON")
+            src.backup(mem, pages=-1)  # one step: one read transaction, one committed state
+        finally:
+            src.close()
+        _harden(mem)
+        mem.execute("PRAGMA query_only = ON")
+    except sqlite3.Error as e:
+        mem.close()
+        busy = isinstance(e, sqlite3.OperationalError) and "locked" in str(e).lower()
+        raise ExportError("export_source_busy" if busy else "export_source_schema",
+                          type(e).__name__) from e  # fmt: skip
+    try:
+        after = os.stat(path / DB_NAME, follow_symlinks=False)
+    except OSError as e:
+        mem.close()
+        raise ExportError("export_source_changed", "the database disappeared") from e
+    if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) or after.st_nlink != 1:
+        mem.close()
+        raise ExportError("export_source_changed", "the database was replaced while read")
+    _store_checks(path)  # repeated: a swap of the directory between the checks is refused
+    return mem
+
+
+def open_store_copy(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES):
+    """(connection, how): a closed store read as bytes, or a store held open by a running
+    pipeline read through the live path. `how` is `closed` or `live`."""
+    try:
+        return open_closed_store(data_dir, max_source_bytes=max_source_bytes), "closed"
+    except ExportError as e:
+        if e.code not in ("export_source_busy", "export_source_changed"):
+            raise
+    return open_live_store(data_dir, max_source_bytes=max_source_bytes), "live"
 
 
 # --- building the reduced snapshot -------------------------------------------------------
@@ -442,9 +534,11 @@ def build(
     publisher_uid: int,
     prov: Provenance,
     max_snapshot_bytes: int = MAX_SNAPSHOT_BYTES,
+    content=None,
 ) -> dict:
     """Write `workdir/store.sqlite` from `source` in one read transaction and return the
-    manifest. `source` is only read."""
+    manifest. `source` is only read. `content`, a hashlib object if given, is updated with
+    every row written (not the creation time), so equal digests mean equal data."""
     db = workdir / "store.sqlite"
     dest = sqlite3.connect(db, isolation_level=None)
     counts: dict[str, int] = {}
@@ -468,12 +562,16 @@ def build(
                     if table == "facts":
                         rows = [(r[0], r[1], r[2], _reduce_fact(r[3])) for r in rows]
                     dest.executemany(insert, rows)
+                    if content is not None:
+                        content.update(repr((table, rows)).encode())
                     n += len(rows)
                     if n % (BATCH_ROWS * 20) == 0:
                         _check_size(dest, max_snapshot_bytes)
                 counts[table] = n
             for table, rows in _derived(source, prov).items():
                 dest.executemany(_insert(table, S.DERIVED[table]), rows)
+                if content is not None:
+                    content.update(repr((table, rows)).encode())
                 counts[table] = len(rows)
         finally:
             source.execute("COMMIT")
@@ -641,10 +739,14 @@ def publish(
     max_snapshot_bytes: int = MAX_SNAPSHOT_BYTES,
     edit_manifest=None,
     publish_current: bool = True,
+    skip_if_content: str | None = None,
+    content_out: list | None = None,
     _fail_at: str | None = None,
-) -> Path:
+) -> Path | None:
     """Build and publish one snapshot. `_fail_at` is a test hook that raises at a named
-    step, to show that interruption leaves CURRENT valid."""
+    step, to show that interruption leaves CURRENT valid. The content digest of the
+    snapshot's rows is appended to `content_out`; when it equals `skip_if_content`, the
+    snapshot is discarded unpublished and None is returned (no repeated exports)."""
     now = time.time() if now is None else now
     root.mkdir(mode=0o750, parents=True, exist_ok=True)
     _check_root(root)
@@ -670,6 +772,8 @@ def publish(
         incoming.mkdir(mode=0o700, exist_ok=True)
         work = incoming / sid
         work.mkdir(mode=0o700)
+        digest = hashlib.sha256()
+        digest.update(repr(prov).encode())  # a new policy, registry or commit is new data
         manifest = build(
             source,
             work,
@@ -679,7 +783,13 @@ def publish(
             publisher_uid=os.geteuid(),
             prov=prov,
             max_snapshot_bytes=max_snapshot_bytes,
+            content=digest,
         )
+        if content_out is not None:
+            content_out.append(digest.hexdigest())
+        if skip_if_content is not None and digest.hexdigest() == skip_if_content:
+            _rmtree_owned(work)
+            return None
         if edit_manifest:
             edit_manifest(manifest)
         if _fail_at == "manifest":

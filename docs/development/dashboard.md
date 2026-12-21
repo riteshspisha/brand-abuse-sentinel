@@ -19,7 +19,8 @@ There are three parts, each a separate development entry point:
 
 | Part | Module | What it does |
 |---|---|---|
-| Exporter | `dashboard/export.py` | publishes a reduced snapshot of a **closed** development store |
+| Exporter | `dashboard/export.py` | publishes a reduced snapshot of a development store |
+| Automatic feed | `dashboard/feed.py` | publishes a new snapshot when the development store changes (PV5-ISHA) |
 | Static preview | `dashboard/preview.py` | writes the pages as files (PV5-0) |
 | Served dashboard | `dashboard/serve.py`, `app.py`, `holder.py`, `security.py`, `config.py` | serves the same pages on `127.0.0.1` with sign-in (PV5-1) |
 
@@ -93,10 +94,10 @@ python -m brandsentinel.dashboard.export --data-dir /abs/closed/store/data \
     --root /abs/snapshot/root --policy config/policy.yaml --registry registry/lab-overlay.yaml
 ```
 
-It exports only a **closed, idle** store, one that no process has open. A store being
-written (the live pipeline) is refused with `export_source_busy`; exporting one is deferred
-to PV5-2, because it touches the store-opening rules (AGENTS.md section 3, item 3) and
-needs engineering review. The source is never opened by SQLite and never written:
+This command exports only a **closed, idle** store, one that no process has open, and
+refuses a store being written with `export_source_busy`. A development store that a
+running pipeline holds open is read by the automatic feed (below). For a closed store the
+source is never opened by SQLite and never written:
 
 1. It refuses root. The data directory must be absolute; no environment variable or
    configuration file is read.
@@ -346,10 +347,54 @@ page.
 the same host name receives the session cookie. Use an isolated browser profile for the
 dashboard only, or a dedicated loopback address that no other service uses.
 
+## Automatic feed (development)
+
+```sh
+python -m brandsentinel.dashboard.feed --data-dir /abs/dev/store/data \
+    --root /abs/snapshot/root --policy /abs/policy.yaml --registry /abs/registry.yaml \
+    --code-commit <hex commit> --interval 10
+```
+
+It keeps the dashboard current while development observations change, with the exporter
+and atomic publication above, and the server's background refresh (`refresh_seconds`)
+that already swaps in a newly published snapshot. No server restart and no manual export.
+
+- **Change detection.** Each tick compares the identity (inode, size, mtime) of the
+  database and its `-wal`. While they are unchanged nothing is read.
+- **Reading a store the pipeline holds open** (`export.open_live_store`). The path, root,
+  link and production-classification checks run before and after, as for a closed store;
+  the database, `-wal` and `-shm` must be single-link regular files of this account, and a
+  rollback `-journal` is refused as busy. SQLite opens the database read-only
+  (`mode=ro`, defensive, no triggers or views) and its online backup API copies every page
+  in **one** step into memory: one read transaction, one committed state. A WAL reader
+  never blocks the writer and never sees an uncommitted row; like every WAL reader it
+  takes a read mark in `-shm`, and it writes nothing else and never checkpoints. A
+  closed store is still read as bytes, never opened by SQLite.
+- **No repeated exports.** The digest of the snapshot's rows (and of the policy, registry
+  and commit) is compared with the last published one; equal data is discarded
+  unpublished.
+- **Failures stay visible.** An export error is written to `<root>/FEED` by its code (times
+  and codes only, 0640, replaced by rename); the last valid snapshot keeps serving and the
+  next tick tries again.
+- **What the pages show.** Signed-in pages load `/static/feed.js`, which polls the
+  authenticated `/feed` (ids, times and codes, `no-store`) every 10 s and shows one of:
+  live, stale (no check for three intervals), error, refused, stopped, manual (no feed
+  running) or no snapshot; *disconnected* when the server does not answer, and *signed
+  out* when the session ended. When the server serves a newer snapshot, the page reloads,
+  so every view on it comes from one snapshot; while a form field has focus, it offers a
+  reload button instead. Text is set with `textContent` only. The indicator says that no
+  discovery runs from the dashboard: a snapshot shows what the development store holds.
+
+Set `refresh_seconds` in the dashboard configuration to a few seconds for development.
+The feed refuses root, relative paths, a root inside the store or under a production path,
+and a production store.
+
 ## Known limits before production use
 
-- **No production export.** Exporting a live store, through the guarded CLI and the
-  service account, is PV5-2 and needs engineering review of the store-opening rules.
+- **No production export.** The automatic feed reads development stores only. Exporting
+  the production store, through the guarded CLI and the service account, is PV5-2 and
+  needs engineering review of the store-opening rules; the live read path here is a
+  candidate for that review, not an approval.
 - **Publisher identity** rests on account separation on one host (see above). A signed
   manifest is needed before snapshots leave the host.
 - **Memory.** Opening holds about 2.5 times the snapshot size; during a refresh two
@@ -364,7 +409,7 @@ dashboard only, or a dedicated loopback address that no other service uses.
   development tool; the token file's permissions remain the access control.
 - **Read-only.** Verdicts, watchlist entries and rechecks cannot be recorded from the
   dashboard; the pages say where each is done. Pages change only when a new snapshot is
-  published.
+  published (by the automatic feed or by hand).
 - **Warnings are not rules.** "Read with care" flags known misleading patterns; it does not
   change a score, and the scoring refinement it points to is separate work.
 - **Look up is exact or substring matching** over at most 50 results per group, in memory.

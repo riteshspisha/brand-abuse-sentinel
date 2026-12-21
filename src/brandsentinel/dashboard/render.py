@@ -349,6 +349,7 @@ KNOWN_CLASSES = frozenset(
         *V.MARKS.values(),
         *V.PRIORITY_CLASS.values(),
         "mark",
+        "feed-state",  # the feed indicator; feed.js also sets feed-live/-warn/-off
         "bar",
         "day",
         "tile",

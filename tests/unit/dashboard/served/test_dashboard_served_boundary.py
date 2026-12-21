@@ -41,7 +41,9 @@ class Shape(HTMLParser):
         self.scripts: list[dict] = []
 
     def handle_starttag(self, tag, attrs):
-        self.shape.append((tag, tuple(sorted(attrs))))
+        # The snapshot id differs between two snapshots by design: not part of the shape.
+        shaped = [(k, "<id>" if k == "data-snapshot" else v) for k, v in attrs]
+        self.shape.append((tag, tuple(sorted(shaped))))
         a = dict(attrs)
         if "href" in a:
             self.hrefs.append(a["href"] or "")
@@ -74,7 +76,10 @@ def test_hostile_stored_text_is_inert_on_served_pages(served, payload):
     plain = Shape()
     plain.feed(_served_case(served, "x"))
     assert hostile.shape == plain.shape  # the page shape never depends on the payload
-    assert hostile.scripts == [{"src": "/static/htmx.min.js", "defer": None}]
+    assert hostile.scripts == [
+        {"src": "/static/htmx.min.js", "defer": None},
+        {"src": "/static/feed.js", "defer": None},
+    ]
     assert all(SERVED_HREF.match(h) for h in hostile.hrefs), hostile.hrefs
     low = html.lower()
     assert "<img" not in low and "<svg" not in low and "<iframe" not in low

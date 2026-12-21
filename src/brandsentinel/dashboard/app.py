@@ -10,6 +10,7 @@ failure becomes a page that names an error code and shows no data. See `security
 from __future__ import annotations
 
 import contextlib
+import time
 from http.cookies import SimpleCookie
 from importlib import resources
 from urllib.parse import parse_qs
@@ -17,8 +18,15 @@ from urllib.parse import parse_qs
 from fastapi import FastAPI
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 
+from brandsentinel.dashboard import feed as F
 from brandsentinel.dashboard import overview as O
 from brandsentinel.dashboard import pages as PG
 from brandsentinel.dashboard import render as R
@@ -38,6 +46,7 @@ STATIC = {
     "fonts/GeistMono-Variable.woff2": ("static/fonts/GeistMono-Variable.woff2", "font/woff2"),
     "htmx.min.js": ("static/htmx.min.js", "text/javascript; charset=utf-8"),
     "home.js": ("static/home.js", "text/javascript; charset=utf-8"),  # landing page only
+    "feed.js": ("static/feed.js", "text/javascript; charset=utf-8"),  # signed-in pages
 }
 
 
@@ -335,6 +344,26 @@ def build_app(
     async def healthz(request: Request):
         return PlainTextResponse("ok")
 
+    async def feed(request: Request):
+        """The feed's state for the signed-in pages' indicator (feed.js): ids, times and
+        codes only. Behind the session check like every page."""
+        if request.url.query:
+            return PlainTextResponse("No parameters", 400)
+        with holder.lock:
+            cur = holder.current
+            served = cur.snapshot_id if cur else None
+            created = cur.snapshot.manifest.created_at if cur else None
+            refused = holder.error
+        status = F.read_status(
+            config.snapshot_root,
+            publisher_uid=config.publisher_uid,
+            allow_same_owner=config.development,
+        )
+        answer = F.describe(
+            status, served_id=served, created_at=created, refused=refused, now=time.time()
+        )
+        return JSONResponse(answer)
+
     async def readyz(request: Request):
         with holder.lock:
             ready = holder.current is not None
@@ -354,6 +383,7 @@ def build_app(
     app.add_route("/static/{name:path}", static, methods=["GET"])
     app.add_route("/login", login_page, methods=["GET"])
     app.add_route("/login", login, methods=["POST"])
+    app.add_route("/feed", feed, methods=["GET"])
     app.add_route("/healthz", healthz, methods=["GET"])
     app.add_route("/readyz", readyz, methods=["GET"])
     return Guard(app, config, sessions)

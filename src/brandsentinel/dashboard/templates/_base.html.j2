@@ -7,6 +7,7 @@
 {% else %}
 <meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
 <script src="/static/htmx.min.js" defer></script>
+<script src="/static/feed.js" defer></script>
 {% endif %}
 <meta name="referrer" content="{{ referrer }}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -25,7 +26,7 @@
       <button type="submit">Look up</button>
     </form>
     {% endif %}
-    {% if info %}<p class="asof"><span class="mark mk-hollow" aria-hidden="true"></span> Data as of {% if info.created.datetime %}<time datetime="{{ info.created.datetime }}">{{ info.created.text }}</time>{% else %}unknown{% endif %} · {{ info.age }} old · {{ V.not_live }}</p>{% endif %}
+    {% if info %}<p class="asof"{% if served %} id="feed" data-snapshot="{{ info.snapshot_id }}"{% endif %}><span class="mark mk-hollow" aria-hidden="true"></span> Data as of {% if info.created.datetime %}<time datetime="{{ info.created.datetime }}">{{ info.created.text }}</time>{% else %}unknown{% endif %} · {{ info.age }} old · <span class="feed-state" role="status">{{ V.not_live }}</span></p>{% endif %}
   </div>
   {% if attention %}<p class="attention" role="status">{{ attention }}</p>{% endif %}
   {% if info %}

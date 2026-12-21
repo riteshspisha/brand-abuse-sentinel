@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from pathlib import Path
 
 import pytest
 from tests.detection_support import lab_registry
@@ -176,7 +177,11 @@ def test_pages_load_htmx_from_this_origin_with_safe_config(served):
     assert config["selfRequestsOnly"] and not config["allowEval"]
     assert not config["allowScriptTags"] and config["historyCacheSize"] == 0
     assert "hx-on" not in html and "Content-Security-Policy" not in html  # header, not meta
-    assert html.count("<script") == 1
+    # Only same-origin script files, never an inline script: htmx and the feed indicator.
+    assert re.findall(r"<script[^>]*>", html) == [
+        '<script src="/static/htmx.min.js" defer>',
+        '<script src="/static/feed.js" defer>',
+    ]
 
 
 # --- sign-in -----------------------------------------------------------------------------
@@ -454,3 +459,39 @@ def test_the_case_page_answers_first_and_marks_an_unreviewed_priority_provisiona
     assert "At a glance" in page and "Provisional" in page and "cases label" in page
     assert "Previous case" in page or "Next case" in page
     assert "pri-prov" not in c.get(f"/cases/{labelled}").text.split("At a glance")[1][:2000]
+
+
+# --- the feed indicator (PV5-ISHA) -------------------------------------------------------
+
+
+def test_feed_state_needs_a_session_and_holds_ids_times_and_codes_only(served):
+    import time
+
+    from brandsentinel.dashboard import feed as F
+
+    c = served["client"]
+    assert c.get("/feed").status_code == 303  # signed out: to the sign-in page
+    login(served)
+    assert c.get("/feed?x=1").status_code == 400
+    answer = c.get("/feed").json()
+    assert (
+        answer["state"] == "manual"
+        and answer["snapshot_id"] == served["holder"].current.snapshot_id
+    )
+    now = time.time()
+    status = F.FeedStatus(format=F.FEED_FORMAT, interval=10.0, started_at=now, checked_at=now)
+    F.write_status(Path(served["root"]), status)
+    r = c.get("/feed")
+    assert r.json()["state"] == "live" and r.headers["cache-control"] == "no-store"
+    names = [n for (n,) in served["store"].conn.execute("SELECT name FROM candidates")]
+    assert not any(n in r.text for n in names)
+
+
+def test_feed_script_is_served_and_never_builds_html():
+    from importlib import resources
+
+    js = resources.files("brandsentinel.dashboard").joinpath("static/feed.js").read_text()
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "Function(",
+                   "document.write", "localStorage", "http:", "https:"):  # fmt: skip
+        assert banned not in js, banned
+    assert 'fetch("/feed"' in js and "textContent" in js

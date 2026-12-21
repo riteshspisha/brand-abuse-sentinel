@@ -148,11 +148,20 @@ def test_the_dashboard_never_references_the_live_store_writers():
     assert text.count("sqlite3.connect(") == 1
     assert 'sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)' in text
     assert text.count("conn.deserialize(data)") == 1
-    # export.py connects to an in-memory copy of the closed source and to its own new file.
+    # export.py connects to in-memory copies of the source (closed: deserialized bytes;
+    # live: the online backup's target) and to its own new file. The only connection to a
+    # store file is open_live_store's, read-only by URI (`mode=ro`), never a writer.
     text = (DASHBOARD / "export.py").read_text(encoding="utf-8")
-    assert text.count("sqlite3.connect(") == 2
-    assert 'sqlite3.connect(":memory:", isolation_level=None)' in text
-    assert "sqlite3.connect(db, isolation_level=None)" in text and "mode=ro" not in text
+    assert text.count("sqlite3.connect(") == 4
+    assert text.count('sqlite3.connect(":memory:", isolation_level=None)') == 2
+    assert "sqlite3.connect(db, isolation_level=None)" in text
+    assert text.count("sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5.0)") == 1
+    assert text.count("mode=ro") == 2  # the URI, and the docstring that explains it
+    live = text[text.index("def open_live_store(") : text.index("def open_store_copy(")]
+    assert '"?mode=ro"' in live and "sqlite3.connect(uri," in live and "src.backup(mem" in live
+    # feed.py reads the store only through the exporter.
+    feed = (DASHBOARD / "feed.py").read_text(encoding="utf-8")
+    assert "sqlite3" not in feed
 
 
 def test_views_render_with_the_store_openers_disabled(published, monkeypatch):

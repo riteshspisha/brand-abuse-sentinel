@@ -68,7 +68,8 @@ HREF = re.compile(
     r"^(index|overview|home|today|lookup|watchlist|health)\.html$|^knowledge\.html(#h-[a-z-]+)?$"
     r"|^case-\d+\.html$|^#(main|h-[a-z-]+)$"
 )
-ID = re.compile(r"^(main|queue-results|h-[a-z0-9-]+)$")
+ID = re.compile(r"^(main|queue-results|feed|h-[a-z0-9-]+)$")
+SNAPSHOT = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
 
 
 ATTRIBUTE_RULES = {
@@ -88,6 +89,8 @@ ATTRIBUTE_RULES = {
     "aria-label": lambda tag, v: "<" not in v and len(v) < 80,
     "aria-labelledby": lambda tag, v: bool(ID.match(v)),
     "scope": lambda tag, v: v in ("col", "row"),
+    # The feed indicator names the snapshot the page was built from (feed.js compares it).
+    "data-snapshot": lambda tag, v: tag == "p" and bool(SNAPSHOT.match(v)),
 }
 
 
@@ -101,7 +104,9 @@ class Checker(HTMLParser):
         self.in_style = False
 
     def handle_starttag(self, tag, attrs):
-        self.shape.append((tag, tuple(sorted(attrs))))
+        # The snapshot id differs between two snapshots by design: not part of the shape.
+        shaped = [(k, "<id>" if k == "data-snapshot" else v) for k, v in attrs]
+        self.shape.append((tag, tuple(sorted(shaped))))
         if tag not in ELEMENTS:
             self.problems.append(f"element {tag}")
         for k, v in attrs:
@@ -333,7 +338,7 @@ def test_dashboard_sources_never_turn_off_escaping():
         "overview.html.j2": {"<form"},
         "lookup.html.j2": {"<form"},
         "watchlist.html.j2": {"<form"},
-        "_base.html.j2": {"<script", "<form"},
+        "_base.html.j2": {"<script", "<form"},  # htmx and feed.js, both from /static/
         "home.html.j2": {"<script"},  # /static/home.js, the landing page's motion
     }
     for path in [*DASHBOARD.rglob("*.py"), *DASHBOARD.rglob("*.j2")]:
@@ -341,10 +346,10 @@ def test_dashboard_sources_never_turn_off_escaping():
         hits = {m.group(0) for m in banned.finditer(text)} - allowed.get(path.name, set())
         assert not hits, (path.name, hits)
     base = (DASHBOARD / "templates" / "_base.html.j2").read_text(encoding="utf-8")
-    assert base.count("<script") == 1
-    assert (
-        '<script src="/static/htmx.min.js" defer></script>' in base.split("{% if not served %}")[1]
-    )
+    assert base.count("<script") == 2
+    served_only = base.split("{% if not served %}")[1].split("{% endif %}")[0]
+    assert '<script src="/static/htmx.min.js" defer></script>' in served_only
+    assert '<script src="/static/feed.js" defer></script>' in served_only
 
 
 def test_the_static_preview_still_has_no_form_or_script(published):
