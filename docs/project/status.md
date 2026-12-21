@@ -34,6 +34,8 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (one approved run on two real pages) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
 | Bounded lookalike sweep (PV5-ISHA) | **no** (local branch) | yes (one approved DNS-only run) | no | no | queries an exact, approved list of names ([page](../development/bounded-sweep.md)) |
 | Scoped enrichment, `run --scope` (PV5-ISHA) | **no** (local branch) | yes (one approved run of 15 names) | no | no | looks at chosen names within exact names and hard budgets ([page](../development/bounded-sweep.md#3-look-at-chosen-names)) |
+| Contextual scoring, `policy/6` (PV5-ISHA) | **no** (local branch) | yes (offline rescore of the 15 real development cases) | no | no | for-sale, shared-name, error and block pages read in context; `bundle/5`, which 0.2.1 cannot read ([page](../concepts/scoring.md#context-for-word-only-evidence-policy6)) |
+| Automatic dashboard feed (PV5-ISHA) | **no** (local branch) | yes (development store copy, live read while held open) | no | no | development stores only; no discovery ([page](../development/dashboard.md#automatic-feed-development)) |
 | Decision models: Kev-0.8B, Laya (U20) | **no** | | | | planned; `eval` is a stub |
 | Labelled evaluation (U21) | **no** | | | | planned; no detection-rate measurement exists |
 | Instance lock (SP2) | **no** | | | | blocks M9 |
