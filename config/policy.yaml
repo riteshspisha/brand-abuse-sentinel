@@ -2,7 +2,18 @@
 # src/brandsentinel/policy/rules.py; this file holds their points and thresholds.
 # Every rule must be listed here (and nothing else), so a typo fails loudly.
 # Change `version` whenever you change a number: each stored score records it.
-version: policy/5
+version: policy/6
+# policy/6 (PV5-ISHA): context for passive word rules, from the first real cases.
+# lookalike_domain_brand_content and unauthorized_commerce no longer fire on a
+# domain-for-sale or parking page with nothing on it that acts (no credential,
+# payment or donation request, lure, claim, visual match or cloaking): such a case
+# is parked_typosquat, at most P3. On a content-rich page (params:
+# brand_context_min_text_chars) that presents a brand's words but names no other
+# registry brand, uses fewer than two context terms and asks for nothing, they
+# give way to brand_words_without_brand_context (category shared_name). An error
+# answer (HTTP >= 400) or a network block page is content not observed, never
+# benign. Results now report similarity, abuse_indicators and evidence apart.
+# Other points are unchanged.
 # policy/5 (M7): cloaking_suspected (abuse): the browser and the static fetcher
 # were shown materially different pages and the page or domain presents a
 # brand. Rendered cases are scored on the rendered page (or on the static one
@@ -47,6 +58,9 @@ model_review_threshold: 0.8
 
 params:
   recent_registration_days: 90
+  # Below this many characters of text a page is too thin to judge its subject,
+  # so brand words on it keep counting as presentation (a typical lookalike).
+  brand_context_min_text_chars: 1500
 
 points:
   # Abuse evidence: the only route to P1 or P2.
@@ -70,6 +84,9 @@ points:
   # protected brand on the page or in the domain.
   cloaking_suspected: 30
   # Supporting signals.
+  # A content-rich page uses a brand's words with no other sign of the brand:
+  # possibly another business with the same name. Visible, never high.
+  brand_words_without_brand_context: 5
   domain_similarity_strong: 15
   domain_similarity_weak: 5
   recent_registration: 10

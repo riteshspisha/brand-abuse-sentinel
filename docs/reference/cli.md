@@ -53,7 +53,7 @@ owner-operated, as the service account
 | `status` | Show store, queue, artifact and raw-log status. |
 | `store check` | Run every check a store command runs, without opening the store. Exits 0 when a store command would proceed and 2 when it would be refused. Reads metadata and the configuration only; creates, migrates and sweeps nothing. |
 | `submit` | Submit URLs or domains for analysis (never suppressed). |
-| `sweep` | Run dnstwist sweeps now, ignoring the schedule. |
+| `sweep` | Run dnstwist sweeps now, ignoring the schedule, or one approved plan. |
 | `version` | Print the BrandSentinel version. |
 
 ## `brandsentinel analyze`
@@ -220,6 +220,8 @@ Run discovery (CertStream, dnstwist) and the pipeline until interrupted.
 | `--fetch` / `--no-fetch` | flag | Run the hardened static fetch (config default). |
 | `--duration` | option (float) | Stop after this many seconds (default: run forever). |
 | `--until-idle` | flag | Also stop once no work is left (rechecks not yet due stay queued). Needs CertStream and dnstwist off; --duration still bounds the run. |
+| `--scope` | option (path) | Run only the approved cases in this file, once, then stop. |
+| `--scope-sha256` | option (str) | The sha256 of the approved scope. |
 | `--log-level` | option (str), default `INFO` | Log level. |
 
 
@@ -269,11 +271,13 @@ Submit URLs or domains for analysis (never suppressed).
 
 ## `brandsentinel sweep`
 
-Run dnstwist sweeps now, ignoring the schedule.
+Run dnstwist sweeps now, ignoring the schedule, or one approved plan.
 
 | Parameter | Kind | Description |
 |---|---|---|
 | `TARGETS`... | argument, optional | Registry dnstwist targets (default: all). |
+| `--plan` | option (path) | Query exactly the names in this plan instead of running dnstwist. |
+| `--plan-sha256` | option (str) | The sha256 of the approved plan. |
 
 
 ## `brandsentinel version`

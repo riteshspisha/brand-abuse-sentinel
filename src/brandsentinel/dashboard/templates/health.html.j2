@@ -1,0 +1,110 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Coverage &amp; Health{% endblock %}
+{% block nav_health %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Coverage &amp; Health</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="lede">What was looked for, what was looked at, and what is still unknown. Recorded state at the snapshot time; nothing here is live telemetry.</p>
+
+<section aria-labelledby="h-situation">
+  <h2 id="h-situation" class="eyebrow">Situation</h2>
+  <div class="board">
+    <div class="tile wide"><p class="tile-head">Discovery</p><p class="tile-word">{{ h.discovery_word }}</p><p class="note">{{ h.discovery_detail }}</p></div>
+    <div class="tile wide"><p class="tile-head">Analysis</p><p class="tile-word">{{ h.analysis_word }}</p><p class="note">{{ h.analysis_detail }}</p></div>
+    <div class="tile wide"><p class="tile-head">Evidence limits</p><p class="tile-word">{{ h.limits_word }}</p><p class="note">{{ h.limits_detail }}</p></div>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="h-attn">
+  <h2 id="h-attn" class="eyebrow">Needs attention · {{ h.attention | length }}</h2>
+  {% if h.attention %}
+  <ul class="attn-list">{% for a in h.attention %}<li><span class="state"><span class="mark mk-cross" aria-hidden="true"></span> {{ a.title }}</span><br><span class="note">{{ a.detail }} {{ a.consequence }}</span></li>{% endfor %}</ul>
+  {% else %}<p class="muted">Nothing recorded needs attention.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-sweeps">
+  <h2 id="h-sweeps" class="eyebrow">Sweeps · latest run per target</h2>
+  {% if h.targets %}
+  <div class="region" role="region" aria-label="Sweeps" tabindex="0">
+  <table class="grid">
+    <caption>Names generated from each official domain and checked in DNS. Registered is not abuse; absent means not in DNS at that time.</caption>
+    <thead><tr><th scope="col">Target</th><th scope="col">Source</th><th scope="col">Result</th><th scope="col">Ran</th><th scope="col" class="num">Names checked</th><th scope="col" class="num">Registered</th><th scope="col" class="num">Absent</th><th scope="col" class="num">Unresolved</th><th scope="col" class="num">Not checked</th></tr></thead>
+    <tbody>
+    {% for t in h.targets %}
+      <tr><th scope="row">{{ m.code(t.target) }}</th><td>{{ m.code(t.source) }}</td><td>{{ m.code(t.status) }}</td><td>{{ m.time(t.started) }}{% if t.finished %}<br>to {{ m.time(t.finished) }}{% endif %}</td><td class="num">{{ t.checked }}</td><td class="num">{{ t.registered }}</td><td class="num">{{ t.absent }}</td><td class="num">{{ t.unresolved }}</td><td class="num">{{ t.not_checked }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No sweep is recorded in this store.</p>{% endif %}
+  {% if h.unresolved %}
+  <h3>Unresolved names · {{ h.unresolved | length }}</h3>
+  <p class="note">The DNS answer was a failure. Whether these names are registered is unknown.</p>
+  <ul>{% for n, t, r in h.unresolved %}<li>{{ m.code(n) }} <span class="muted">from {{ m.code(t) }} · {{ m.code(r) }}</span></li>{% endfor %}</ul>
+  {% endif %}
+  {% if h.unswept %}
+  <h3>Registry domains never swept · {{ h.unswept | length }}</h3>
+  <p class="note">Lookalikes of these domains were not generated, so they are not in our local index.</p>
+  {{ m.chips(h.unswept) }}
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-feeds">
+  <h2 id="h-feeds" class="eyebrow">Sources and gaps</h2>
+  {% if h.feeds %}
+  <div class="region" role="region" aria-label="Discovery sources" tabindex="0">
+  <table class="grid">
+    <caption>Sources that have recorded something in this store.</caption>
+    <thead><tr><th scope="col">Source</th><th scope="col" class="num">Candidate names</th><th scope="col">Last candidate</th><th scope="col">Feed last received</th></tr></thead>
+    <tbody>{% for s, n, last, msg in h.feeds %}<tr><th scope="row">{{ m.code(s) }}</th><td class="num">{{ n }}</td><td>{{ m.time(last) }}</td><td>{% if msg %}{{ m.time(msg) }}{% else %}<span class="muted">not a live feed, or no record</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No discovery source has recorded anything in this store.</p>{% endif %}
+  {% if h.gaps %}
+  <div class="region" role="region" aria-label="Coverage gaps" tabindex="0">
+  <table class="grid">
+    <caption>Periods a live feed was not received. Names from them are not recoverable.</caption>
+    <thead><tr><th scope="col">Source</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Length</th></tr></thead>
+    <tbody>{% for s, a, b, length in h.gaps %}<tr><th scope="row">{{ m.code(s) }}</th><td>{{ m.time(a) }}</td><td>{% if b %}{{ m.time(b) }}{% else %}still open at the snapshot{% endif %}</td><td>{{ length }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="note">No coverage gap is recorded. Without a live feed, there is nothing that could have a gap.</p>{% endif %}
+</section>
+
+<div class="two">
+<section class="panel" aria-labelledby="h-seen">
+  <h2 id="h-seen" class="eyebrow">What was seen · {{ h.total }} cases</h2>
+  {% if h.seen %}
+  <dl class="kv">{% for word, means, n in h.seen %}<dt>{{ word }}</dt><dd><span class="num">{{ n }}</span> <span class="note">· {{ means }}</span></dd>{% endfor %}</dl>
+  {% else %}<p class="muted">No readable case in this snapshot.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-work">
+  <h2 id="h-work" class="eyebrow">Work recorded in the store</h2>
+  {% if h.work %}
+  <div class="region" role="region" aria-label="Jobs by stage" tabindex="0">
+  <table class="grid">
+    <caption>Jobs by stage and state at the snapshot. Pending work runs only when someone starts an approved run.</caption>
+    <thead><tr><th scope="col">Stage</th><th scope="col">State</th><th scope="col" class="num">Jobs</th><th scope="col">Oldest</th></tr></thead>
+    <tbody>{% for stage, status, n, oldest in h.work %}<tr><th scope="row">{{ m.code(stage) }}</th><td>{{ m.code(status) }}</td><td class="num">{{ n }}</td><td>{{ m.time(oldest) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No job is recorded.</p>{% endif %}
+  <p class="note">Scheduled rechecks: {{ h.rechecks }}.</p>
+</section>
+</div>
+
+<section class="panel" aria-labelledby="h-unknowns">
+  <h2 id="h-unknowns" class="eyebrow">Known gaps across {{ h.scored }} scored cases</h2>
+  {% if h.unknowns %}
+  <div class="region" role="region" aria-label="Known gaps" tabindex="0">
+  <table class="grid">
+    <caption>How many scored cases list each gap. Each is evidence the engine could not see.</caption>
+    <thead><tr><th scope="col">Gap</th><th scope="col">What it means</th><th scope="col" class="num">Cases</th></tr></thead>
+    <tbody>{% for code, means, n in h.unknowns %}<tr><th scope="row">{{ m.code(code) }}</th><td>{{ means }}</td><td class="num">{{ n }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No scored case lists a gap code.</p>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,180 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Case #{{ c.case_id }}{% endblock %}
+{% block nav_queue %} aria-current="page"{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ links.queue() }}">Back to the Queue</a>{% if nav %} · case {{ nav.position }} of {{ nav.total }} in Queue order{% if nav.prev %} · <a href="{{ links.case(nav.prev) }}">Previous case</a>{% endif %}{% if nav.next %} · <a href="{{ links.case(nav.next) }}">Next case</a>{% endif %}{% endif %}</p>
+<h1>Case #{{ c.case_id }}</h1>
+<p class="case-name">{{ m.name(c.name) }}</p>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="disclaimer">{{ c.disclaimer }}</p>
+
+{% if c.readable and x %}
+<section class="panel glance" aria-labelledby="h-glance">
+  <h2 id="h-glance" class="eyebrow">At a glance</h2>
+  <dl class="kv">
+    <dt>Priority</dt><dd>{% if c.scored %}{{ m.pri(c.priority, c.priority_class, c.labels | selectattr("question", "equalto", "overall") | list | length, V) }} · score <span class="num">{{ c.score }}</span> · {{ m.code(c.category) }}{% else %}{{ m.mark(c.decision) }}{% endif %}</dd>
+    <dt>Analyst verdict</dt><dd>{% set verdict = c.labels | selectattr("question", "equalto", "overall") | list %}{% if verdict %}{{ m.code(verdict[0].value) }} by {{ m.val(verdict[0].by) }}{% else %}<span class="muted">None yet. {{ V.provisional.means }}</span>{% endif %}</dd>
+    <dt>What was seen</dt><dd>{{ m.seen(x) }}{% if x.destination %} to {{ m.code(x.destination) }}{% endif %}<br><span class="note">{{ x.seen.means }}</span></dd>
+    {% if x.title %}<dt>Page title</dt><dd><div class="captured" role="region" aria-label="Page title captured from the page" tabindex="0" lang="">{{ m.val(x.title) }}</div><span class="note">Captured from the page: untrusted, and no evidence of who runs the site.</span></dd>{% endif %}
+    {% if x.why %}<dt>Main reason</dt><dd>{{ m.val(x.why) }}</dd>{% endif %}
+    <dt>Registration</dt><dd>{% if x.registered or x.registrar %}{% if x.registered %}registered {{ m.code(x.registered) }}{% endif %}{% if x.expires %}, expires {{ m.code(x.expires) }}{% endif %}{% if x.registrar %}<br>{{ m.val(x.registrar) }}{% endif %}{% else %}<span class="muted">not recorded</span>{% endif %}</dd>
+    <dt>Hosting</dt><dd>{% if x.nameservers or x.addresses %}{% if x.nameservers %}name servers {{ m.chips(x.nameservers) }}{% endif %}{% if x.addresses %}<br>addresses {{ m.chips(x.addresses) }}{% endif %}{% else %}<span class="muted">not recorded</span>{% endif %}</dd>
+    <dt>Found by</dt><dd>{{ m.val(x.origin) or "not recorded" }}{% if x.matched %}<br>matched {{ m.chips(x.matched) }}{% endif %}</dd>
+  </dl>
+</section>
+
+{% if x.cautions %}
+<section class="panel care" aria-labelledby="h-care">
+  <h2 id="h-care" class="eyebrow">Read with care</h2>
+  <ul class="attn-list">
+  {% for k in x.cautions %}<li><span class="state"><span class="mark mk-cross" aria-hidden="true"></span> {{ k.word }}</span><br><span class="note">{{ k.means }}</span></li>{% endfor %}
+  </ul>
+  <p class="note">These warnings come from fixed rules over the stored evidence. They never change the score. <a href="{{ links.knowledge('h-limits') }}">Known limits of the scores</a></p>
+</section>
+{% endif %}
+
+{% if nav and nav.related %}
+<section class="panel" aria-labelledby="h-related">
+  <h2 id="h-related" class="eyebrow">Related cases in this snapshot</h2>
+  <p class="note">Cases that share a recorded value with this one. Shared hosting and registrars are common: this is a lead, not proof of one operator.</p>
+  {% for kind, value, items in nav.related %}
+  <h3>{{ kind }} {{ m.code(value) }} · {{ items | length }}</h3>
+  <ul class="case-list">{% for i in items %}{{ m.case_line(i, links, V) }}{% endfor %}</ul>
+  {% endfor %}
+</section>
+{% endif %}
+{% endif %}
+
+{% if not c.readable %}
+<section class="panel error" aria-labelledby="h-unreadable">
+  <h2 id="h-unreadable">{{ m.mark(c.unreadable) }}</h2>
+  <p>{{ c.unreadable.means }}</p>
+  <p class="mono">{{ c.unreadable_reason }}</p>
+</section>
+{% else %}
+
+<section class="panel" aria-labelledby="h-decision">
+  <h2 id="h-decision" class="eyebrow">Decision</h2>
+  {% if c.scored %}
+  <p><span class="pri {{ c.priority_class }}">{{ m.code(c.priority) }}</span> · score <span class="num">{{ c.score }}</span> · category {{ m.code(c.category) }}</p>
+  <p>{{ m.mark(c.decision) }}. {{ c.decision.means }}</p>
+  {% if c.capped %}<p>{{ m.mark(c.capped) }}: {{ c.capped.means }}</p>{% endif %}
+  {% if c.policy_note %}<p class="note">{{ c.policy_note }}</p>{% endif %}
+  <p>{{ m.val(c.summary) }}</p>
+  {% else %}
+  <p>{{ m.mark(c.decision) }}. {{ c.decision.means }}</p>
+  {% endif %}
+  <p>Sources: {{ m.chips(c.sources) }} · Case status: {{ m.code(c.status) }}</p>
+</section>
+
+{% if c.scored %}
+<section class="panel" aria-labelledby="h-why">
+  <h2 id="h-why" class="eyebrow">Why this priority</h2>
+  {% for g in c.reasons %}
+  <div class="region" role="region" aria-label="{{ g.title }}" tabindex="0">
+  <table class="grid">
+    <caption>{{ g.title }}</caption>
+    <thead><tr><th scope="col">Rule</th><th scope="col" class="num">Points</th><th scope="col">What it means</th><th scope="col">Evidence</th></tr></thead>
+    <tbody>
+    {% for r in g.rows %}
+      <tr>
+        <th scope="row">{{ m.code(r.rule) }}{% if r.category %}<br><span class="muted">{{ m.code(r.category) }}</span>{% endif %}</th>
+        <td class="num">{{ r.points }}</td>
+        <td>{{ m.val(r.summary) }}<br><span class="muted">{{ m.val(r.explanation) }}</span></td>
+        <td>{{ m.chips(r.evidence) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No rule added or removed points.</p>
+  {% endfor %}
+  <p>Total as stored: <span class="num">{{ c.score }}</span>. The total is never recomputed here.</p>
+  {% if c.context %}
+  <h3>{{ V.context }}</h3>
+  <ul>{% for label, explanation, refs in c.context %}<li>{{ m.code(label) }}: {{ m.val(explanation) }} {{ m.chips(refs) }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-gaps">
+  <h2 id="h-gaps" class="eyebrow">Known gaps</h2>
+  <p>{{ m.mark(c.gaps) }}. {{ c.gaps.means }}</p>
+  {% if c.gap_items %}<ul class="gaps">{% for g in c.gap_items %}<li>{{ m.code(g) }}{% if gap_words.get(g) %} <span class="note">{{ gap_words[g] }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if c.manual_review %}<p>Manual review: {{ m.chips(c.manual_review) }}</p>{% endif %}
+  {% if c.flags %}<p>Flags: {{ m.chips(c.flags) }}</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-prov">
+  <h2 id="h-prov" class="eyebrow">Decision provenance</h2>
+  <dl class="kv">{% for f in c.provenance %}<dt>{{ f.label }}</dt><dd class="mono">{{ m.val(f.value) }}</dd>{% endfor %}</dl>
+</section>
+{% endif %}
+
+<section class="panel" aria-labelledby="h-history">
+  <h2 id="h-history" class="eyebrow">Score history</h2>
+  {% if c.history %}
+  <div class="region" role="region" aria-label="Score history" tabindex="0">
+  <table class="grid">
+    <caption>{{ V.score_history }}</caption>
+    <thead><tr><th scope="col">Scored at</th><th scope="col">Priority</th><th scope="col">Category</th><th scope="col" class="num">Score</th><th scope="col">Policy</th></tr></thead>
+    <tbody>{% for h in c.history %}<tr><th scope="row">{{ m.time(h.at) }}</th><td>{{ m.code(h.priority) }}</td><td>{{ m.code(h.category) }}</td><td class="num">{{ h.score }}</td><td>{{ m.code(h.policy_version) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No score rows.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-labels">
+  <h2 id="h-labels" class="eyebrow">Analyst labels</h2>
+  <p class="note">{{ V.label_history }}</p>
+  {% if c.labels %}
+  <div class="region" role="region" aria-label="Analyst labels" tabindex="0">
+  <table class="grid">
+    <caption>Analyst labels (labels never change the decision)</caption>
+    <thead><tr><th scope="col">Question</th><th scope="col">Answer</th><th scope="col">By</th><th scope="col">At</th></tr></thead>
+    <tbody>{% for l in c.labels %}<tr><th scope="row">{{ m.code(l.question) }}</th><td>{{ m.code(l.value) }}</td><td>{{ m.val(l.by) }}</td><td>{{ m.time(l.at) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No analyst labels.</p>{% endif %}
+  <p class="note">The dashboard is read-only. To record a verdict: <code class="cmd">brandsentinel -c CONFIG cases label {{ c.case_id }} --verdict VALUE --by NAME</code>, then export a new snapshot.</p>
+  {% for r in c.render_requests %}<p>Analyst render requested for round {{ r }}, not decided yet.</p>{% endfor %}
+</section>
+
+{% if c.scored %}
+{% for s in c.sections %}
+<section class="panel" aria-labelledby="h-sec-{{ loop.index }}">
+  <h2 id="h-sec-{{ loop.index }}" class="eyebrow">{{ s.title }}</h2>
+  <dl class="kv">{% for f in s.fields %}<dt>{{ f.label }}</dt><dd{% if f.mono %} class="mono"{% endif %}>{{ m.val(f.value) }}</dd>{% endfor %}</dl>
+  {% if s.note %}<p class="note">{{ s.note }}</p>{% endif %}
+</section>
+{% endfor %}
+
+{% if c.captured %}
+<section class="panel" aria-labelledby="h-captured">
+  <h2 id="h-captured" class="eyebrow">Page</h2>
+  <p class="note">{{ V.captured }}</p>
+  <div class="captured region" role="region" aria-label="Text captured from the page" tabindex="0" lang="">
+  {% if not c.captured.available %}<p class="muted">No page text was recorded.</p>{% endif %}
+  {% if c.captured.title %}<p><span class="muted">Title:</span> {{ m.val(c.captured.title) }}</p>{% endif %}
+  {% if c.captured.headings %}<p class="muted">Headings:</p><ul>{% for h in c.captured.headings %}<li>{{ m.val(h) }}</li>{% endfor %}</ul>{% endif %}
+  {% if c.captured.headings_note %}<p class="note">{{ c.captured.headings_note }}</p>{% endif %}
+  {% if c.captured.meta_description %}<p><span class="muted">Description:</span> {{ m.val(c.captured.meta_description) }}</p>{% endif %}
+  {% if c.captured.excerpt %}<p><span class="muted">Excerpt:</span> {{ m.val(c.captured.excerpt) }}</p>{% endif %}
+  </div>
+</section>
+{% endif %}
+
+<section class="panel" aria-labelledby="h-other">
+  <h2 id="h-other" class="eyebrow">Other recorded evidence</h2>
+  <p class="note">{{ V.recorded }} Codes are {{ V.engine_value }}s.</p>
+  <details>
+  <summary>Show every other recorded field</summary>
+  <div class="captured region" role="region" aria-label="Other recorded evidence" tabindex="0" lang="">
+  {{ m.tree(c.other) }}
+  </div>
+  </details>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

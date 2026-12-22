@@ -1,0 +1,70 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Watchlist{% endblock %}
+{% block nav_watch %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Watchlist</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="lede">What is protected, and which discovered names deserve another look later. Nothing here was saved by an analyst: the dashboard is read-only, so these lists come from recorded evidence and the registry.</p>
+
+<section class="panel" aria-labelledby="h-sched">
+  <h2 id="h-sched" class="eyebrow">Scheduled rechecks · {{ w.scheduled | length }}</h2>
+  {% if w.scheduled %}
+  <ul class="case-list">{% for i in w.scheduled %}{{ m.case_line(i, links, V) }}{% endfor %}</ul>
+  {% else %}<p class="muted">No recheck is scheduled in this store. A name is looked at again only when an approved run does it.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-suggest">
+  <h2 id="h-suggest" class="eyebrow">Worth another look</h2>
+  <p class="note">Suggested by fixed rules over the recorded evidence. A suggestion is not a finding, and a name can sit in more than one group.</p>
+  {% for g in w.groups %}
+  <h3>{{ g.title }} · {{ g.total }}</h3>
+  <p class="note">{{ g.means }}</p>
+  <ul class="case-list">{% for i in g.items %}{{ m.case_line(i, links, V) }}{% endfor %}</ul>
+  {% else %}<p class="muted">No recorded evidence suggests watching any case.</p>{% endfor %}
+</section>
+
+<section class="panel" aria-labelledby="h-reg">
+  <h2 id="h-reg" class="eyebrow">Registrations recorded · {{ w.registrations | length }}</h2>
+  {% if w.registrations %}
+  <div class="region" role="region" aria-label="Registrations" tabindex="0">
+  <table class="grid">
+    <caption>From registration data (RDAP), newest registration first. Registrant identities are redacted by the registries.</caption>
+    <thead><tr><th scope="col">Case</th><th scope="col">Name</th><th scope="col">Registered</th><th scope="col">Expires</th><th scope="col">Registrar</th><th scope="col">Priority</th></tr></thead>
+    <tbody>{% for i in w.registrations %}<tr><th scope="row"><a href="{{ links.case(i.row.case_id) }}">#{{ i.row.case_id }}</a></th><td>{{ m.name(i.row.name) }}</td><td class="day">{{ m.code(i.x.registered) }}</td><td class="day">{{ m.code(i.x.expires) if i.x.expires else "not recorded" }}</td><td>{{ m.val(i.x.registrar) if i.x.registrar else "not recorded" }}</td><td>{% if i.row.priority %}{{ m.pri(i.row.priority, i.row.priority_class, i.row.verdict, V) }}{% else %}<span class="muted">not scored yet</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No registration data is recorded.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-ids">
+  <h2 id="h-ids" class="eyebrow">Protected identities · {{ w.identities_total }}</h2>
+  <p class="note">The registry in force when the snapshot was made. Only the organization confirms an entry; until then nothing here suppresses a case. Social accounts are an inventory: impersonating accounts are not monitored.</p>
+  {% if served and sel %}
+  <form class="filters" method="get" action="{{ links.watchlist() }}">
+    <label>Brand
+      <select name="brand"><option value="">All brands</option>{% for id, name in sel.brands %}<option value="{{ id }}"{% if id == sel.brand %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+    </label>
+    <label>Kind
+      <select name="kind"><option value="">All kinds</option>{% for k in w.identity_kinds %}<option value="{{ k }}"{% if k == sel.kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select>
+    </label>
+    <button type="submit">Apply</button>
+  </form>
+  {% endif %}
+  {% set shown = w.identities | selectattr("brand", "equalto", sel.brand) | list if sel and sel.brand else w.identities %}
+  {% set shown = shown | selectattr("kind", "equalto", sel.kind) | list if sel and sel.kind else shown %}
+  {% if shown %}
+  <div class="region tall" role="region" aria-label="Registry entries" tabindex="0">
+  <table class="grid">
+    <caption>{{ shown | length }} entries shown, with where each came from.</caption>
+    <thead><tr><th scope="col">Entry</th><th scope="col">Kind</th><th scope="col">Detail</th><th scope="col">Brand</th><th scope="col">Status</th><th scope="col">Source</th><th scope="col">Recorded</th></tr></thead>
+    <tbody>
+    {% for i in shown %}
+      <tr><th scope="row">{{ m.code(i.value) }}</th><td>{{ i.kind }}</td><td>{{ m.val(i.detail) }}</td><td>{{ m.code(i.brand) }}</td><td>{{ m.code(i.status) }}</td><td>{{ m.code(i.source) }}</td><td class="day">{{ m.code(i.recorded_at) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No registry entry matches.</p>{% endif %}
+</section>
+{% endblock %}

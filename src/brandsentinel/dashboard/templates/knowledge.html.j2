@@ -1,0 +1,83 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Knowledge Center{% endblock %}
+{% block nav_knowledge %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Knowledge Center</h1>
+<p class="lede">How to read what this dashboard shows, the scoring rules in force for this snapshot, and what it cannot tell you. The rules and points below are read from the snapshot (policy {{ m.code(info.policy_version) }}), not from documentation.</p>
+<nav class="toc" aria-label="On this page">
+  <ul>
+    <li><a href="#h-workflow">Investigate a case</a></li>
+    <li><a href="#h-priority">What a priority means</a></li>
+    <li><a href="#h-limits">Known limits of the scores</a></li>
+    <li><a href="#h-seen">What was seen</a></li>
+    <li><a href="#h-gapwords">Known gaps</a></li>
+    <li><a href="#h-rules">Scoring rules</a></li>
+    <li><a href="#h-can">What you can do, and where</a></li>
+  </ul>
+</nav>
+
+<section class="panel prose" aria-labelledby="h-workflow">
+  <h2 id="h-workflow" class="eyebrow">Investigate a case</h2>
+  <ol>
+    <li><span class="step">Start on Today.</span> Take the first case under Review first, or filter the Queue.</li>
+    <li><span class="step">Read "What was seen" before the priority.</span> An error answer, a redirect or a script-built page means the content is unknown, whatever the category.</li>
+    <li><span class="step">Read the warnings.</span> "Read with care" names the patterns that mislead today.</li>
+    <li><span class="step">Check why.</span> Every point cites evidence; "Known gaps" lists what the engine could not see.</li>
+    <li><span class="step">Pivot.</span> Related cases and Look up show other names on the same name servers, addresses or registrar. Shared hosting is common: a lead, not proof.</li>
+    <li><span class="step">Decide, outside the dashboard.</span> Record a verdict with <code class="cmd">cases label</code> on the command line. It appears after the next snapshot, and it never changes the score.</li>
+  </ol>
+</section>
+
+<section class="panel prose" aria-labelledby="h-priority">
+  <h2 id="h-priority" class="eyebrow">What a priority means</h2>
+  <p>A priority ranks attention. It is not a finding of fraud. The score is abuse points plus supporting points minus relief, never below zero; then:</p>
+  {% if k.thresholds %}<dl class="kv">{% for p, n in k.thresholds %}<dt>{{ m.code(p) }}</dt><dd>score {{ n }} or more</dd>{% endfor %}<dt>{{ m.code("No action") }}</dt><dd>below the lowest threshold</dd></dl>{% endif %}
+  <p>Without an abuse-evidence rule a case is held at P3 at most, so a similar name, parking or lure words alone never reach P1 or P2. A case whose content could not be observed stays at P4 at least: absence of evidence is not evidence of benign use.</p>
+  <p><span class="pri pr-p2 pri-prov">P2</span> <span class="prov-word">Provisional</span> means the rules set it and no analyst has reviewed it. A solid priority means an analyst gave the case a verdict. In this snapshot every score without a verdict is provisional.</p>
+  <h3>How far the evidence goes</h3>
+  <dl class="kv">{% for word, means in k.stages %}<dt>{{ word }}</dt><dd>{{ means }}</dd>{% endfor %}</dl>
+</section>
+
+<section class="panel prose" aria-labelledby="h-limits">
+  <h2 id="h-limits" class="eyebrow">Known limits of the scores</h2>
+  <p>The first real-data run showed where the current rules mislead. The scores stay as stored; the dashboard warns instead:</p>
+  <dl class="kv">{% for word, means in k.cautions %}<dt>{{ word }}</dt><dd>{{ means }}</dd>{% endfor %}</dl>
+  <p class="note">Also known: the words "Not an official site of" are not recognized as a disclaimer, and images and rendered pages were not examined in this run. Refining the rules is the next piece of work; until then, read every score with its warnings.</p>
+</section>
+
+<section class="panel prose" aria-labelledby="h-seen">
+  <h2 id="h-seen" class="eyebrow">What was seen</h2>
+  <dl class="kv">{% for word, means in k.seen %}<dt>{{ word }}</dt><dd>{{ means }}</dd>{% endfor %}</dl>
+</section>
+
+<section class="panel prose" aria-labelledby="h-gapwords">
+  <h2 id="h-gapwords" class="eyebrow">Known gaps</h2>
+  <p>Codes the engine records when it could not see something. Each is unknown, never benign.</p>
+  <dl class="kv">{% for code, means in k.gaps %}<dt>{{ m.code(code) }}</dt><dd>{{ means }}</dd>{% endfor %}</dl>
+</section>
+
+<section class="panel" aria-labelledby="h-rules">
+  <h2 id="h-rules" class="eyebrow">Scoring rules in force · {{ k.rules | length }}</h2>
+  {% if k.rules %}
+  <div class="region" role="region" aria-label="Scoring rules" tabindex="0">
+  <table class="grid">
+    <caption>Abuse evidence first, then supporting signals, then registry relief. Only abuse evidence can reach P1 or P2; page-provided signals are never relief.</caption>
+    <thead><tr><th scope="col">Rule</th><th scope="col">Kind</th><th scope="col" class="num">Points</th><th scope="col">What it means</th></tr></thead>
+    <tbody>{% for r in k.rules %}<tr><th scope="row">{{ m.code(r.rule) }}</th><td>{{ m.code(r.kind) }}</td><td class="num">{{ r.points }}</td><td>{{ m.val(r.summary) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">This snapshot carries no policy rules.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-can">
+  <h2 id="h-can" class="eyebrow">What you can do, and where</h2>
+  <div class="region" role="region" aria-label="Capabilities" tabindex="0">
+  <table class="grid">
+    <caption>The dashboard reads a published snapshot and never writes. CONFIG stands for your scratch configuration; opening a store writes to it.</caption>
+    <thead><tr><th scope="col">Task</th><th scope="col">Where</th><th scope="col">Note</th></tr></thead>
+    <tbody>{% for task, where, note in k.capabilities %}<tr><th scope="row">{{ task }}</th><td><span class="where">{{ where }}</span></td><td>{{ note }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

@@ -12,6 +12,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from brandsentinel.registry.accounts import Platform, parse_account
+
 Status = Literal["confirmed", "candidate", "legacy-unverified", "rejected"]
 Tier = Literal["high", "low"]
 
@@ -106,6 +108,27 @@ class Domain(_Tracked):
     brand: str
     kind: Literal["official", "third_party"] = "official"
     suppresses: bool = False
+
+
+class Account(_Tracked):
+    """A social account presented as the brand's own (PV5-ISHA I1).
+
+    Inventory only: accounts never suppress, and nothing monitors them yet. `url` is the
+    canonical form `accounts.parse_account` builds, so one account has one entry."""
+
+    platform: Platform
+    handle: str
+    url: str
+    brand: str
+
+    @model_validator(mode="after")
+    def _canonical(self):
+        ref = parse_account(self.url)
+        if ref is None or ref != (self.platform, self.handle, self.url):
+            raise ValueError(
+                f"account {self.url!r} is not the canonical URL of {self.platform} {self.handle!r}"
+            )
+        return self
 
 
 class Relationship(_Tracked):
@@ -209,6 +232,7 @@ class Registry(_Entry):
     context_terms: list[ContextTerm] = []
     exclusions: list[Exclusion] = []
     domains: list[Domain] = []
+    accounts: list[Account] = []
     relationships: list[Relationship] = []
     payees: list[Payee] = []
     reference_pages: list[ReferencePage] = []

@@ -1,0 +1,65 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Look up{% endblock %}
+{% block nav_lookup %} aria-current="page"{% endblock %}
+{% macro hits(list, title, id) %}
+{% if list %}
+<section class="panel" aria-labelledby="h-{{ id }}">
+  <h2 id="h-{{ id }}" class="eyebrow">{{ title }} · {{ list | length }}</h2>
+  <ul class="case-list">
+  {% for h in list %}
+    {% if h.item %}{{ m.case_line(h.item, links, V, "its captured page title matches" if h.kind == "Page title" else h.kind ~ ": " ~ h.value) }}
+    {% elif h.identity %}<li class="case-line">{{ m.code(h.identity.value) }} · {{ h.identity.kind }} · {{ m.code(h.identity.brand) }} · {{ m.code(h.identity.status) }}{% if h.identity.detail %}<br><span class="muted">{{ m.val(h.identity.detail) }}</span>{% endif %}</li>
+    {% elif h.unresolved %}<li class="case-line">{{ m.code(h.value) }} · from the sweep of {{ m.code(h.unresolved[0]) }} · {{ m.code(h.unresolved[1]) }}<br><span class="muted">The DNS answer was a failure: registration unknown, no case.</span></li>{% endif %}
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endmacro %}
+{% block main %}
+<h1>Look up</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="lede">Search this snapshot for a name, a URL (defanged or not), an address, a name server, a registrar, a page title or a registry entry. Nothing is contacted: it answers from our local index only.</p>
+{% if served %}
+<form class="filters" method="get" action="{{ links.lookup() }}" role="search">
+  <label for="q">Name, address or word</label>
+  <input id="q" name="q" type="search" maxlength="253" value="{{ r.query if r else '' }}" autocomplete="off">
+  <button type="submit">Look up</button>
+</form>
+{% else %}
+<p class="note">The static preview cannot search. Serve the dashboard to use Look up.</p>
+{% endif %}
+{% if message %}<p class="attention" role="alert">{{ message }}</p>{% endif %}
+
+{% if r %}
+<p class="pager" role="status">{% if r.total %}{{ r.total }} records match {{ m.code(r.normalized) }}{% if r.more %}; {{ r.more }} more not shown{% endif %}.{% elif r.normalized | length < 2 %}Enter at least two characters.{% else %}No record in this snapshot matches {{ m.code(r.normalized) }}.{% endif %}</p>
+{% if r.total == 0 and r.normalized | length >= 2 %}
+<section class="panel" aria-labelledby="h-none">
+  <h2 id="h-none" class="eyebrow">Not in our local index</h2>
+  <p>A statement about our records, not about the name. It was not found by a sweep, has no case, and is not a registry entry in this snapshot.</p>
+  <p class="note">To check offline whether it would match the registry: <code class="cmd">brandsentinel -c CONFIG match NAME</code>. Looking at the site itself contacts it and needs an approved run.</p>
+</section>
+{% endif %}
+{{ hits(r.exact, "Exact case", "exact") }}
+{{ hits(r.cases, "Cases whose name contains it", "cases") }}
+{{ hits(r.infrastructure, "Cases with matching infrastructure or page title", "infra") }}
+{{ hits(r.registry, "Registry entries", "registry") }}
+{{ hits(r.unresolved, "Names a sweep could not resolve", "unresolved") }}
+{% endif %}
+
+{% if not r or not r.total %}
+<section class="panel" aria-labelledby="h-pivots">
+  <h2 id="h-pivots" class="eyebrow">Shared by more than one case · {{ pivots | length }}</h2>
+  {% if pivots %}
+  <p class="note">Values recorded for several cases. Shared hosting is common, so this is where to start pivoting, not a conclusion.</p>
+  <div class="region" role="region" aria-label="Shared values" tabindex="0">
+  <table class="grid">
+    <caption>Most shared first.</caption>
+    <thead><tr><th scope="col">Value</th><th scope="col">Kind</th><th scope="col" class="num">Cases</th></tr></thead>
+    <tbody>{% for p in pivots %}<tr><th scope="row">{% if served %}<a href="{{ links.lookup(p.query) }}">{{ m.code(p.value) }}</a>{% else %}{{ m.code(p.value) }}{% endif %}</th><td>{{ p.kind }}</td><td class="num">{{ p.cases }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No recorded value is shared by two cases.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

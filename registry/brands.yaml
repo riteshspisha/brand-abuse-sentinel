@@ -258,6 +258,10 @@ domains:
     provenance:
       - {source: "docs/plans/2026-10-08-001-feat-brandsentinel-local-pipeline-plan.md#R12", recorded_by: project-brief, recorded_at: 2026-10-08}
 
+# Official social accounts. None is recorded yet: `python -m
+# brandsentinel.registry.extract` proposes candidates from official pages.
+accounts: []
+
 relationships: []
 
 # Payment destinations; only confirmed entries count as known payees.

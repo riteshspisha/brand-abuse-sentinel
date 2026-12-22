@@ -17,7 +17,6 @@ Facts only: nothing here decides whether a page is abusive.
 """
 
 import re
-from urllib.parse import urlsplit
 
 from brandsentinel.analysis import (
     HTML_TYPES,
@@ -29,11 +28,12 @@ from brandsentinel.analysis import (
     node_text,
     register,
     registrable_of,
+    scheme_of,
 )
 from brandsentinel.analysis.association import brands_in
 from brandsentinel.matching.normalize import skeleton_of
 
-VERSION = "page_content/1"
+VERSION = "page_content/2"  # /2: interstitial_cues (network block pages)
 MAX_FORMS = 20
 MAX_FORMS_SCANNED = 200
 MAX_BLOCK_CHARS = 1000  # an enclosing block larger than this is not form context
@@ -88,6 +88,21 @@ _PARKED = [
         re.compile(
             r"(?<![a-z])(?:coming\s+soon|under\s+construction|site\s+is\s+being\s+built|"
             r"default\s+web\s+page|welcome\s+to\s+nginx|it\s+works!|index\s+of\s+/)(?![a-z])"
+        ),
+    ),
+]
+# Pages a filter, proxy or firewall on the network path shows instead of the site
+# (policy/6). Page-provided, so they only ever mark the content as not observed.
+_INTERSTITIAL = [
+    (
+        "network_block",
+        re.compile(
+            r"(?<![a-z])(?:web\s+page\s+blocked|(?:this|the)\s+(?:web\s+)?(?:page|site|website|url)"
+            r"(?:\s+you\s+(?:are\s+trying|tried|want)\s+to\s+(?:visit|access|open|reach))?\s+"
+            r"(?:has\s+been|is|was)\s+blocked|blocked\s+(?:in\s+accordance\s+with|by)\s+(?:your\s+)?"
+            r"(?:company|corporate|organi[sz]ation(?:al)?|network|internet|security|web\s+filtering|acceptable\s+use)"
+            r"(?:\s+policy)?|access\s+to\s+this\s+(?:site|page|website)\s+(?:has\s+been|is)\s+"
+            r"(?:blocked|denied|restricted))(?![a-z])"
         ),
     ),
 ]
@@ -222,7 +237,7 @@ def forms(page: Page) -> list[dict]:
             if index not in keep:
                 continue
             raw_action = (f.attributes.get("action") or "").strip()
-            scheme = urlsplit(raw_action).scheme.lower() if raw_action else ""
+            scheme = scheme_of(raw_action) or ""
             action = page.url if not raw_action else absolute(page.base, raw_action)
             action_host = _host(action)
             action_rd = _rd(action_host)
@@ -281,7 +296,7 @@ def _links(page: Page) -> dict:
     anchors = page.tree.css("a[href]")
     for n in anchors[:MAX_LINKS_SCANNED]:
         href = (n.attributes.get("href") or "").strip()
-        scheme = urlsplit(href).scheme.lower() if ":" in href else ""
+        scheme = scheme_of(href)
         if scheme in _LINK_SCHEMES:
             schemes[scheme] = schemes.get(scheme, 0) + 1
             continue
@@ -373,6 +388,7 @@ def page_content(page: Page) -> dict:
         "js_shell": thin and scripts > 0 and not all_forms,
         "image_only": thin and images > 0 and scripts == 0 and not all_forms,
         "parked_cues": _cues(_PARKED, scan),
+        "interstitial_cues": _cues(_INTERSTITIAL, scan),
         "lures": lures,
     }
 

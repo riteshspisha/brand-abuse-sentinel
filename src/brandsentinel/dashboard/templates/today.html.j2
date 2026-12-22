@@ -1,0 +1,72 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Today{% endblock %}
+{% block nav_today %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Today</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="lede">What to look at first in this snapshot. Every list is counted from stored evidence. A priority ranks attention; it is not a finding of fraud.</p>
+
+<section aria-labelledby="h-now">
+  <h2 id="h-now" class="eyebrow">At a glance</h2>
+  <dl class="tiles">
+    <div class="tile"><dt>To review</dt><dd>{% if t.review_total %}<a href="#h-review">{{ t.review_total }}</a>{% else %}0{% endif %}</dd><dd class="tile-note">External, at P1 to P3, no analyst verdict</dd></div>
+    <div class="tile"><dt>Content not seen</dt><dd>{% if t.unseen_total %}<a href="#h-unseen">{{ t.unseen_total }}</a>{% else %}0{% endif %}</dd><dd class="tile-note">Scored, but no readable page: unknown, not benign</dd></div>
+    <div class="tile"><dt>Not looked at yet</dt><dd>{% if t.waiting_total %}<a href="#h-waiting">{{ t.waiting_total }}</a>{% else %}0{% endif %}</dd><dd class="tile-note">Registered names with no score</dd></div>
+    <div class="tile"><dt>Analyst verdicts</dt><dd>{{ t.confirmed }}</dd><dd class="tile-note">Every other score is provisional</dd></div>
+  </dl>
+</section>
+
+<section class="panel" aria-labelledby="h-review">
+  <h2 id="h-review" class="eyebrow">Review first · {{ t.review_total }}</h2>
+  {% if t.review %}
+  <p class="note">Highest provisional priority first. Read the warnings beside each case before its score.</p>
+  <ol class="case-list">
+    {% for i in t.review %}{{ m.case_line(i, links, V) }}{% endfor %}
+  </ol>
+  {% if t.review_total > t.review | length %}<p class="note">{{ t.review | length }} of {{ t.review_total }} shown. <a href="{{ links.queue(verdict='none', show='scored') }}">Queue: every scored case without a verdict</a>, a wider list that also holds P4, no action and registry domains.</p>{% endif %}
+  {% else %}<p class="muted">No external discovery at P1 to P3 is waiting for a verdict.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-unseen">
+  <h2 id="h-unseen" class="eyebrow">Evidence still to get · {{ t.unseen_total }}</h2>
+  {% if t.unseen %}
+  <p class="note">These cases have a score, but their page was not read. Their score says nothing about what the site serves.</p>
+  {% for g in t.unseen %}
+  <h3>{{ g.title }} · {{ g.total }}</h3>
+  <p class="note">{{ g.means }} <span class="next">Next: {{ g.next_step }}</span></p>
+  <ul class="case-list">{% for i in g.items %}{{ m.case_line(i, links, V) }}{% endfor %}</ul>
+  {% endfor %}
+  {% else %}<p class="muted">Every scored external discovery has a page that was read.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-waiting">
+  <h2 id="h-waiting" class="eyebrow">Not looked at yet · {{ t.waiting_total }}</h2>
+  {% if t.waiting %}
+  <p class="note">Registered names found by a sweep. Only the name and its DNS answer are recorded: no priority, and that is not low risk. Looking at them contacts the sites and needs an approved run.</p>
+  {% if t.waiting_by_brand %}<p>By brand: {% for name, n in t.waiting_by_brand %}{{ m.val(name) }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+  <ul class="case-list">{% for i in t.waiting %}{{ m.case_line(i, links, V, i.x.origin) }}{% endfor %}</ul>
+  {% if t.waiting_total > t.waiting | length %}<p class="note">{{ t.waiting | length }} of {{ t.waiting_total }} shown. <a href="{{ links.queue(show='unscored') }}">Queue: every case not scored yet</a>, which also holds any on registry domains.</p>{% endif %}
+  {% else %}<p class="muted">Every external discovery has been looked at once.</p>{% endif %}
+</section>
+
+<div class="two">
+<section class="panel" aria-labelledby="h-attn">
+  <h2 id="h-attn" class="eyebrow">Needs attention · {{ t.attention | length }}</h2>
+  {% if t.attention %}
+  <ul class="attn-list">
+  {% for a in t.attention %}
+    <li><span class="state"><span class="mark mk-cross" aria-hidden="true"></span> {{ a.title }}</span><br><span class="note">{{ a.detail }} {{ a.consequence }}</span>{% if a.link == "queue" %} <a href="{{ links.queue(**dict(a.params)) }}">Open in the Queue</a>{% elif a.link == "health" %} <a href="{{ links.health() }}">Coverage &amp; Health</a>{% elif a.link == "watchlist" %} <a href="{{ links.watchlist() }}">Registry entries</a>{% elif a.link == "knowledge" %} <a href="{{ links.knowledge('h-limits') }}">What this means</a>{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% else %}<p class="muted">Nothing recorded needs attention.</p>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="h-recent">
+  <h2 id="h-recent" class="eyebrow">Recorded in the last 7 days</h2>
+  {% if t.events %}
+  <ul class="events">{% for e in t.events %}<li>{{ m.time(e.at) }}<br>{{ m.val(e.what) }}</li>{% endfor %}</ul>
+  {% else %}<p class="muted">Nothing was recorded in the 7 days before this snapshot.</p>{% endif %}
+</section>
+</div>
+{% endblock %}

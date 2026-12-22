@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+{% if not served %}
+<meta http-equiv="Content-Security-Policy" content="{{ csp }}">
+{% else %}
+<meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/feed.js" defer></script>
+{% endif %}
+<meta name="referrer" content="{{ referrer }}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}BrandSentinel{% endblock %} · BrandSentinel</title>
+<style>{{ css }}</style>
+</head>
+<body{% block body_attrs %}{% endblock %}>
+<a class="skip" href="#main">Skip to content</a>
+<header class="page-head">
+  <div class="topbar">
+    <p class="wordmark"><a href="{{ links.home() }}">BrandSentinel</a> <span class="tag">analyst workspace · read-only</span></p>
+    {% if served and info %}
+    <form class="quick" method="get" action="{{ links.lookup() }}" role="search">
+      <label for="quick-q" class="sr">Look up a name, address or word</label>
+      <input id="quick-q" name="q" type="search" maxlength="253" placeholder="Look up a name or address" autocomplete="off">
+      <button type="submit">Look up</button>
+    </form>
+    {% endif %}
+    {% if info %}<p class="asof"{% if served %} id="feed" data-snapshot="{{ info.snapshot_id }}"{% endif %}><span class="mark mk-hollow" aria-hidden="true"></span> Data as of {% if info.created.datetime %}<time datetime="{{ info.created.datetime }}">{{ info.created.text }}</time>{% else %}unknown{% endif %} · {{ info.age }} old · <span class="feed-state" role="status">{% if served %}Checking for updates.{% else %}{{ V.not_live }}{% endif %}</span></p>{% endif %}
+  </div>
+  {% if attention %}<p class="attention" role="status">{{ attention }}</p>{% endif %}
+  {% if info %}
+  <p class="banner{% if info.mode == 'development' %} banner-dev{% endif %}">{{ info.banner }}{% if info.same_owner_allowed %} Same-owner check relaxed for development.{% endif %} Scores are provisional until an analyst reviews them.</p>
+  {% endif %}
+</header>
+{% block nav %}
+<nav class="rail" aria-label="Sections">
+  <p class="rail-group">Work</p>
+  <ul>
+    <li><a href="{{ links.today() }}"{% block nav_today %}{% endblock %}>Today</a></li>
+    <li><a href="{{ links.queue() }}"{% block nav_queue %}{% endblock %}>Queue</a></li>
+    <li><a href="{{ links.lookup() }}"{% block nav_lookup %}{% endblock %}>Look up</a></li>
+    <li><a href="{{ links.watchlist() }}"{% block nav_watch %}{% endblock %}>Watchlist</a></li>
+  </ul>
+  <p class="rail-group">Monitor</p>
+  <ul>
+    <li><a href="{{ links.overview() }}"{% block nav_overview %}{% endblock %}>Overview</a></li>
+    <li><a href="{{ links.health() }}"{% block nav_health %}{% endblock %}>Coverage &amp; Health</a></li>
+  </ul>
+  <p class="rail-group">Learn</p>
+  <ul>
+    <li><a href="{{ links.knowledge() }}"{% block nav_knowledge %}{% endblock %}>Knowledge Center</a></li>
+  </ul>
+  <p class="rail-note">Read-only. Verdicts are recorded on the command line; see the Knowledge Center.</p>
+</nav>
+{% endblock %}
+<main id="main" class="page" tabindex="-1">
+{% block main %}{% endblock %}
+</main>
+{% if info %}
+<footer class="footer">
+  <p class="prov mono">Snapshot {{ info.snapshot_id }} · {{ info.mode }} · engine schema v{{ info.schema_version }}, dashboard snapshot v{{ info.dashboard_schema_version }} · {{ info.package_version }} at {{ info.code_commit }} · policy {{ info.policy_version }} (policy file {{ info.policy_sha256[:12] }}, rules file {{ info.rules_sha256[:12] }}) · registry {{ info.registry_digest[:16] }} · exporter {{ info.exporter }} · words from {{ V.contract }}</p>
+</footer>
+{% endif %}
+</body>
+</html>

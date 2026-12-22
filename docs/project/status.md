@@ -30,6 +30,12 @@ gated operations, whose evidence is kept outside this repository; they are marke
 | CLI guard, production-store enforcement, bytecode-write prevention (B1–B3) | yes | yes | yes | n/a | the live store has not been opened by this release |
 | Image approval, activation and creation by ID (U13, U14) | yes | yes | yes (proxy running) | n/a | |
 | Analyst render request, render explanations, job telemetry, `--until-idle` (M8) | yes | yes | yes | no | analyst budget 0 in production |
+| Analyst dashboard: snapshot, Today, Queue and case, Look up, Watchlist, Overview, Coverage & Health, Knowledge Center (PV5) | **no** (local branch) | yes | no | no | read-only; synthetic data and a closed development store ([page](../development/dashboard.md)) |
+| Provisional registry extraction (PV5-ISHA) | **no** (local branch) | yes (one approved run on two real pages) | no | no | proposes `candidate` entries ([page](../development/registry-extraction.md)) |
+| Bounded lookalike sweep (PV5-ISHA) | **no** (local branch) | yes (one approved DNS-only run) | no | no | queries an exact, approved list of names ([page](../development/bounded-sweep.md)) |
+| Scoped enrichment, `run --scope` (PV5-ISHA) | **no** (local branch) | yes (one approved run of 15 names) | no | no | looks at chosen names within exact names and hard budgets ([page](../development/bounded-sweep.md#3-look-at-chosen-names)) |
+| Contextual scoring, `policy/6` (PV5-ISHA) | **no** (local branch) | yes (offline rescore of the 15 real development cases) | no | no | for-sale, shared-name, error and block pages read in context; `bundle/5`, which 0.2.1 cannot read ([page](../concepts/scoring.md#context-for-word-only-evidence-policy6)) |
+| Automatic dashboard feed (PV5-ISHA) | **no** (local branch) | yes (development store copy, live read while held open) | no | no | development stores only; no discovery ([page](../development/dashboard.md#automatic-feed-development)) |
 | Decision models: Kev-0.8B, Laya (U20) | **no** | | | | planned; `eval` is a stub |
 | Labelled evaluation (U21) | **no** | | | | planned; no detection-rate measurement exists |
 | Instance lock (SP2) | **no** | | | | blocks M9 |

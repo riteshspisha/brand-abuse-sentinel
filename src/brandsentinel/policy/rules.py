@@ -91,6 +91,9 @@ def _names(b: EvidenceBundle, ids) -> str:
     return ", ".join(out) or "a protected brand"
 
 
+names_of = _names  # display names of brand ids, for the scorer's notes
+
+
 def official(b: EvidenceBundle) -> bool:
     return bool(b.registry.official_domain)
 
@@ -199,6 +202,70 @@ def presented_brands(b: EvidenceBundle) -> list[str]:
 def donation_cues(b: EvidenceBundle) -> list[str]:
     """Donation language in the page text or read from its images."""
     return list(dict.fromkeys(b.payment.donation_cues + b.visual.donation_cues))
+
+
+def active_signals(b: EvidenceBundle) -> list[str]:
+    """What on the page asks the visitor for something, claims a relationship, copies
+    an asset or behaves differently for a browser (policy/6). A page with none of these
+    only shows words; the passive word rules below read it with more care."""
+    out = []
+    if b.credential.forms or b.credential.password_fields_outside_forms:
+        out.append("credential request")
+    # Donation words alone ("offering", "seva") are common: they count with a means
+    # of payment (an identifier, QR code or gateway) beside them.
+    if b.payment.observations or (
+        donation_cues(b) and (b.payment.providers or b.payment.qr_images)
+    ):
+        out.append("payment or donation request")
+    if b.page.lures:
+        out.append("lure language")
+    if b.association.claims:
+        out.append("association claim")
+    if b.visual.matches:
+        out.append("visual match")
+    if (b.cloaking or {}).get("suspected"):
+        out.append("cloaking")
+    return out
+
+
+SALE_CUES = frozenset({"for_sale", "parking_service"})
+
+
+def sale_page(b: EvidenceBundle) -> bool:
+    """A domain-for-sale or parking-service page with nothing on it that acts: its
+    brand words advertise the name being sold. Page-provided, so it only moves a case
+    from the passive word rules to `parked_typosquat` (at most P3, never below the
+    parked score), and any active signal cancels it."""
+    cues = {c.get("category") for c in b.page.parked_cues}
+    return bool(cues & SALE_CUES) and not active_signals(b)
+
+
+def brand_context(b: EvidenceBundle) -> list[str]:
+    """Independent signs that a page is about the brand's own field: another
+    registry brand named on the page, or at least two registry context terms (one
+    common word, such as "foundation", is not enough)."""
+    presented = set(presented_brands(b))
+    others = sorted(
+        {x.get("brand") for x in b.association.brands if x.get("brand") not in presented}
+    )
+    out = [f"also names {_names(b, others)}"] if others else []
+    terms = b.association.context_terms
+    if len(terms) >= 2:
+        out.append("uses the ecosystem words " + ", ".join(terms[:5]))
+    return out
+
+
+def shared_name_page(b: EvidenceBundle, p: dict) -> bool:
+    """A content-rich page that presents a brand's words with no brand context and
+    nothing that acts: plausibly another business or subject sharing the words. A
+    thin page (a typical lookalike) is never treated so."""
+    limit = int(p.get("brand_context_min_text_chars", 1500))
+    return (
+        bool(presented_brands(b))
+        and b.page.text_chars >= limit
+        and not brand_context(b)
+        and not active_signals(b)
+    )
 
 
 def _brand_present(b: EvidenceBundle) -> bool:
@@ -468,10 +535,15 @@ def _lookalike(b: EvidenceBundle, p: dict) -> Fired | None:
         return None
     if b.discovery.domain_match != "strong" or not presented_brands(b):
         return None
+    # Scored by parked_typosquat or brand_words_without_brand_context instead.
+    if sale_page(b) or shared_name_page(b, p):
+        return None
     hits = [f"{h.get('type')}:{h.get('keyword')}" for h in b.discovery.hits[:5]]
+    corroboration = brand_context(b) + active_signals(b)
     return Fired(
         f"The domain matches the brand strongly ({', '.join(hits)}) and the page presents"
-        f" {_names(b, presented_brands(b))} in its title, headings or image text.",
+        f" {_names(b, presented_brands(b))} in its title, headings or image text"
+        + (f"; the page {'; '.join(corroboration)}." if corroboration else "."),
         _uniq(b.discovery.refs, b.association.refs),
     )
 
@@ -486,6 +558,8 @@ def _commerce(b: EvidenceBundle, p: dict) -> Fired | None:
     if registry_cleared(b) or not b.commerce.commerce:
         return None
     if not (presented_brands(b) or b.association.claims):
+        return None
+    if sale_page(b) or shared_name_page(b, p):  # the offer is the name, or another business
         return None
     brands = presented_brands(b) or sorted(
         {x for c in b.association.claims for x in c.get("brands", [])}
@@ -653,6 +727,28 @@ def _visual_uncorroborated(b: EvidenceBundle, p: dict) -> Fired | None:
     )
 
 
+@rule(
+    "brand_words_without_brand_context",
+    "supporting",
+    "A content-rich page uses a brand's words with no other sign of the brand",
+    "shared_name",
+)
+def _shared_name(b: EvidenceBundle, p: dict) -> Fired | None:
+    if registry_cleared(b) or not shared_name_page(b, p):
+        return None
+    if not (domain_uses_brand(b) or b.commerce.commerce):
+        return None
+    terms = b.association.context_terms
+    seen = f" (only: {', '.join(terms)})" if terms else ""
+    return Fired(
+        f"The page presents {_names(b, presented_brands(b))} in {b.page.text_chars}"
+        " characters of text, but names no other registry brand, uses fewer than two"
+        f" ecosystem words{seen}, and asks for nothing: possibly another business or"
+        " subject that shares the words. Not scored as impersonation; confirm by reading it.",
+        _uniq(b.association.refs, b.page.refs, b.discovery.refs),
+    )
+
+
 @rule("domain_similarity_strong", "supporting", "Domain name strongly matches a brand")
 def _sim_strong(b: EvidenceBundle, p: dict) -> Fired | None:
     if b.discovery.domain_match != "strong" or official(b):
@@ -750,7 +846,16 @@ def _unobserved(b: EvidenceBundle, p: dict) -> Fired | None:
     gaps = [
         g
         for g in b.incomplete
-        if g in ("js_shell", "image_only", "empty_page", "not_fetched") or g.startswith("fetch_")
+        if g
+        in (
+            "js_shell",
+            "image_only",
+            "empty_page",
+            "not_fetched",
+            "http_error_status",
+            "network_block_page",
+        )
+        or g.startswith("fetch_")
     ]
     if not gaps:
         return None

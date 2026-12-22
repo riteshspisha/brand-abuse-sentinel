@@ -1,0 +1,8 @@
+htmx 2.0.11, minified (static/htmx.min.js). Zero-Clause BSD (licenses/htmx-LICENSE.txt).
+Downloaded 2026-12-15 from the official release asset:
+  https://github.com/bigskysoftware/htmx/releases/download/v2.0.11/htmx.min.js
+Verified against the integrity value published at https://htmx.org/docs/ (Installing):
+  sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg
+sha256:
+d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717  htmx.min.js
+d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38  licenses/htmx-LICENSE.txt

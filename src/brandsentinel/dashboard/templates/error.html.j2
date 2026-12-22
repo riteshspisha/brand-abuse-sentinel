@@ -1,0 +1,11 @@
+{% extends "_base.html.j2" %}
+{% block title %}Not available{% endblock %}
+{% block main %}
+<h1>Not available</h1>
+<section class="panel error" aria-labelledby="h-error">
+  <h2 id="h-error" class="mono">{{ code }}</h2>
+  <p>{{ message }}</p>
+  {% if exit_code is not none %}<p class="muted">Exit code {{ exit_code }}. No data from the snapshot is shown.</p>{% endif %}
+  <p><a href="{{ links.today() }}">Go to Today</a></p>
+</section>
+{% endblock %}

@@ -28,7 +28,7 @@ def _value(rdtype: str, rr) -> str:
     return rr.to_text()[:MAX_TXT_CHARS]
 
 
-async def _query(resolver: dns.asyncresolver.Resolver, host: str, rdtype: str) -> dict:
+async def query(resolver: dns.asyncresolver.Resolver, host: str, rdtype: str) -> dict:
     try:
         answer = await resolver.resolve(host, rdtype, search=False)
     except dns.resolver.NoAnswer:
@@ -46,7 +46,7 @@ async def _query(resolver: dns.asyncresolver.Resolver, host: str, rdtype: str) -
 
 
 async def collect_dns(resolver: dns.asyncresolver.Resolver, guard: NetGuard, host: str) -> dict:
-    results = await asyncio.gather(*(_query(resolver, host, t) for t in RECORD_TYPES))
+    results = await asyncio.gather(*(query(resolver, host, t) for t in RECORD_TYPES))
     records = dict(zip(RECORD_TYPES, results, strict=True))
     statuses = {r["status"] for r in records.values()}
     if statuses <= {"ok", "no_answer"}:

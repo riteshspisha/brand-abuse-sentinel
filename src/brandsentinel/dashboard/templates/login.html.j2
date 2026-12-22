@@ -1,0 +1,19 @@
+{% extends "_base.html.j2" %}
+{% block title %}Sign in{% endblock %}
+{% block body_attrs %} class="solo"{% endblock %}
+{% block nav %}{% endblock %}
+{% block main %}
+<section class="panel login" aria-labelledby="h-login">
+  <p class="eyebrow">Analyst workspace</p>
+  <h1 id="h-login">Sign in</h1>
+  <p>Paste the one-time token from the dashboard's token file. It works once; a new one is written for the next sign-in.</p>
+  {% if message %}<p class="attention" id="login-error" role="alert">{{ message }}</p>{% endif %}
+  <form method="post" action="/login">
+    <label for="token">Access token</label>
+    <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required maxlength="128"{% if message %} aria-invalid="true" aria-describedby="login-hint login-error"{% else %} aria-describedby="login-hint"{% endif %} autofocus>
+    <p class="note" id="login-hint">The token file is in the dashboard's runtime folder; the start-up message names it. Nothing typed here is shown or stored in the page.</p>
+    <button type="submit">Sign in</button>
+  </form>
+  <p class="note"><a href="/">Back to the BrandSentinel overview</a></p>
+</section>
+{% endblock %}

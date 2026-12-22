@@ -49,8 +49,12 @@ from brandsentinel.textsafe import sanitize_fact
 # M8 adds no bundle field: M7 (bundle/4 only) must keep reading every score M8
 # writes, so a code rollback leaves stored cases readable. Analyst render
 # requests are shown by the triage layer from facts (triage.load_case).
-SCHEMA_VERSION = "bundle/4"
-SCHEMA_VERSIONS = ("bundle/1", "bundle/2", "bundle/3", "bundle/4")
+# bundle/5 (PV5-ISHA policy/6): `page.interstitial_cues` (a network block page),
+# `association.context_terms` (registry ecosystem words on the page), and the
+# unknown codes `http_error_status` and `network_block_page`. 0.2.1 (bundle/4)
+# cannot read a bundle/5 score: development stores only until a promotion.
+SCHEMA_VERSION = "bundle/5"
+SCHEMA_VERSIONS = ("bundle/1", "bundle/2", "bundle/3", "bundle/4", "bundle/5")
 MAX_SNIPPETS = 20
 MAX_SNIPPET_CHARS = 300
 MAX_EXCERPT_CHARS = 1000
@@ -192,6 +196,7 @@ class PageBlock(_Block):
     js_shell: bool = False
     image_only: bool = False
     parked_cues: list[dict[str, Any]] = []
+    interstitial_cues: list[dict[str, Any]] = []
     lures: list[dict[str, Any]] = []
     script_redirects: list[dict[str, Any]] = []
     meta_refresh: list[dict[str, Any]] = []
@@ -250,6 +255,7 @@ class AssociationBlock(_Block):
     weak_only: bool = False
     claims: list[dict[str, Any]] = []
     disclaimers: list[dict[str, Any]] = []
+    context_terms: list[str] = []
     refs: list[str] = []
 
 
@@ -1031,6 +1037,9 @@ def _with_static_association(rendered: dict, static: FeatureRecord | None) -> di
         "strong_mention": bool(rendered.get("strong_mention") or sv.get("strong_mention")),
         "weak_only": bool(rendered.get("weak_only") and sv.get("weak_only", True)),
         "claims": rendered.get("claims", []) + sv.get("claims", []),
+        "context_terms": sorted(
+            set(rendered.get("context_terms", [])) | set(sv.get("context_terms", []))
+        ),
     }  # fmt: skip
 
 
@@ -1144,6 +1153,7 @@ def build_bundle(
         js_shell=bool(pc.get("js_shell")),
         image_only=bool(pc.get("image_only")),
         parked_cues=_s(pc.get("parked_cues", [])),
+        interstitial_cues=_s(pc.get("interstitial_cues", [])),
         lures=_s(pc.get("lures", [])),
         script_redirects=_s(pc.get("script_redirects", []), 500),
         meta_refresh=_s(basics.get("meta_refresh", []), 500),
@@ -1253,6 +1263,7 @@ def build_bundle(
         weak_only=bool(assoc.get("weak_only")),
         claims=_s(assoc.get("claims", [])[:MAX_LIST]),
         disclaimers=_s(assoc.get("disclaimers", [])[:MAX_LIST]),
+        context_terms=_s(assoc.get("context_terms", [])[:MAX_LIST]),
         refs=refs("brand_references"),
     )
     commerce = CommerceBlock(
@@ -1365,6 +1376,12 @@ def _incomplete(
         out.append(f"fetch_{http.outcome}")
     elif not page.available:
         out.append("no_html_content")
+    elif http.status is not None and http.status >= 400:
+        # An error answer is not the site's content: it may come from the site, its
+        # host, or a filter on the network path. Unknown, never benign (policy/6).
+        out.append("http_error_status")
+    if http.fetched and page.interstitial_cues:
+        out.append("network_block_page")
     if http.body_truncated:
         out.append(f"body_truncated_{http.body_truncated}")
     if http.fetched and http.outcome == "ok" and not http.body_stored:

@@ -278,15 +278,26 @@ def unique_matches(rx: re.Pattern, text: str, limit: int) -> list[str]:
     return out
 
 
+def scheme_of(ref: str) -> str | None:
+    """Lowercase URL scheme ("" when there is none), or None for a malformed URL."""
+    try:
+        return urlsplit(ref).scheme.lower()
+    except ValueError:  # e.g. "http://[": one bad link must not end an extractor
+        return None
+
+
 def absolute(base: str, ref: str | None) -> str | None:
+    """`ref` resolved against `base`, or None. A returned URL always parses."""
     if not ref:
         return None
     ref = ref.strip()
-    scheme = urlsplit(ref).scheme.lower()
-    if scheme and scheme not in ("http", "https"):
+    scheme = scheme_of(ref)
+    if scheme is None or (scheme and scheme not in ("http", "https")):
         return None  # data:, javascript:, blob: and the like are not resources
     try:
-        return urljoin(base, ref)[:2048]
+        url = urljoin(base, ref)[:2048]
+        urlsplit(url)  # the cut may have split a bracketed host
+        return url
     except ValueError:
         return None
 

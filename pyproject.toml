@@ -36,6 +36,11 @@ sandbox = [
 brandsentinel = "brandsentinel.cli:app"
 
 [dependency-groups]
+dashboard = [
+    "fastapi>=0.168.1",
+    "httpx>=0.29.0",
+    "uvicorn>=0.57.0",
+]
 dev = [
     "imagehash>=4.3",
     "pillow>=10.4",

@@ -1,0 +1,14 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Queue{% endblock %}
+{% block nav_queue %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Queue</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="disclaimer">{{ q.disclaimer }}</p>
+
+{% if served and f %}{% include "partials/queue_filters.html.j2" %}{% endif %}
+<div id="queue-results">
+{% include "partials/queue_results.html.j2" %}
+</div>
+{% endblock %}

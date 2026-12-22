@@ -1,0 +1,126 @@
+{% extends "_base.html.j2" %}
+{% import "_macros.html.j2" as m %}
+{% block title %}Overview{% endblock %}
+{% block nav_overview %} aria-current="page"{% endblock %}
+{% block main %}
+<h1>Overview</h1>
+{{ m.snapshot_line(info, "" if served else V.not_live) }}
+<p class="disclaimer">{{ o.disclaimer }}</p>
+
+{% if served %}
+<form class="filters" method="get" action="{{ links.overview() }}">
+  <label>Brand
+    <select name="brand">
+      <option value="">All brands</option>
+      {% for b in o.brands %}<option value="{{ b.id }}"{% if b.id == o.selected %} selected{% endif %}>{{ b.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Apply</button>
+</form>
+{% endif %}
+
+<section aria-labelledby="h-found">
+  <h2 id="h-found" class="eyebrow">External discoveries by priority</h2>
+  <dl class="tiles">
+    {% for code, word, cls, n in o.priorities %}
+    <div class="tile"><dt><span class="pri {{ cls }}">{{ word }}</span></dt><dd>{% if served and not o.selected and n %}<a href="{{ links.queue(priority=code) }}">{{ n }}</a>{% else %}{{ n }}{% endif %}</dd></div>
+    {% endfor %}
+    <div class="tile"><dt>Not scored yet</dt><dd>{{ o.unscored }}</dd></div>
+    {% if o.unreadable %}<div class="tile"><dt>Cannot be read</dt><dd>{{ o.unreadable }}</dd></div>{% endif %}
+    <div class="tile"><dt>Scored, no analyst verdict</dt><dd>{{ o.no_verdict }}</dd></div>
+  </dl>
+  {% if served and not o.selected %}<p class="note">A priority link opens the Queue, which also lists cases on registry domains.</p>{% endif %}
+</section>
+
+<section aria-labelledby="h-stage">
+  <h2 id="h-stage" class="eyebrow">How far the evidence goes</h2>
+  <dl class="kv">
+    {% for word, means, n in o.stages %}
+    <dt>{{ word }}</dt><dd>{{ n }} <span class="note">· {{ means }}</span></dd>
+    {% endfor %}
+  </dl>
+  <p class="note">Scored external discoveries, each counted once. A similar name is not a finding.</p>
+</section>
+
+<section aria-labelledby="h-top">
+  <h2 id="h-top" class="eyebrow">Highest-ranked external discoveries</h2>
+  {% if o.top %}
+  <div class="region" role="region" aria-label="Highest-ranked external discoveries" tabindex="0">
+  <table class="grid">
+    <caption>To review first. A priority is not a finding: open a case for its evidence.</caption>
+    <thead><tr><th scope="col">Case</th><th scope="col">Name</th><th scope="col">Priority</th><th scope="col" class="num">Score</th><th scope="col">Category</th><th scope="col">Sources</th><th scope="col">First seen</th><th scope="col">Analyst verdict</th></tr></thead>
+    <tbody>
+    {% for r in o.top %}
+      <tr>
+        <th scope="row"><a href="{{ links.case(r.case_id) }}">#{{ r.case_id }}</a></th>
+        <td>{{ m.name(r.name) }}</td>
+        <td><span class="pri {{ r.priority_class }}">{{ m.code(r.priority) }}</span></td>
+        <td class="num">{{ r.score }}</td>
+        <td>{{ m.code(r.category) }}</td>
+        <td>{{ m.chips(r.sources) }}</td>
+        <td>{{ m.time(r.first_seen) }}</td>
+        <td>{% if r.verdict %}{{ m.code(r.verdict) }}{% else %}<span class="muted">none</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">No external discovery has a priority in this snapshot.</p>{% endif %}
+</section>
+
+<section aria-labelledby="h-trust">
+  <h2 id="h-trust" class="eyebrow">All cases by relation to the registry · {{ o.total }}</h2>
+  <dl class="kv">
+    {% for word, means, n in o.relations %}
+    <dt>{{ word }}</dt><dd>{{ n }} <span class="note">· {{ means }}</span></dd>
+    {% endfor %}
+  </dl>
+</section>
+
+<section aria-labelledby="h-brands">
+  <h2 id="h-brands" class="eyebrow">Monitored brands · {{ o.brands | length }}</h2>
+  {% if not o.confirmed_domains %}<p class="note">No official domain is confirmed, so nothing is suppressed as official. Only the organization confirms an entry.</p>{% endif %}
+  {% if o.brands %}
+  <div class="region" role="region" aria-label="Monitored brands" tabindex="0">
+  <table class="grid">
+    <caption>A case counts for every brand whose terms or domains its name matches.</caption>
+    <thead><tr><th scope="col">Brand</th><th scope="col">Status</th><th scope="col" class="num">Keywords</th><th scope="col" class="num">Official domains (confirmed)</th><th scope="col" class="num">Social accounts (confirmed)</th><th scope="col" class="num">Page and image references</th><th scope="col" class="num">Cases</th><th scope="col" class="num">External at P1 or P2</th></tr></thead>
+    <tbody>
+    {% for b in o.brands %}
+      <tr>
+        <th scope="row">{% if served %}<a href="{{ links.overview(brand=b.id) }}">{{ m.val(b.name) }}</a>{% else %}{{ m.val(b.name) }}{% endif %}</th>
+        <td>{{ m.code(b.status) }}</td><td class="num">{{ b.keywords }}</td>
+        <td class="num">{{ b.domains }} ({{ b.domains_confirmed }})</td>
+        <td class="num">{{ b.accounts }} ({{ b.accounts_confirmed }})</td>
+        <td class="num">{{ b.references }}</td><td class="num">{{ b.cases }}</td><td class="num">{{ b.urgent }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">The registry lists no brand.</p>{% endif %}
+  <p class="note">Social accounts are an inventory. Impersonating accounts are not monitored yet.</p>
+</section>
+
+<p class="note">Every registry entry, with its source and status, is on the <a href="{{ links.watchlist() }}">Watchlist</a>.</p>
+
+<section aria-labelledby="h-trend">
+  <h2 id="h-trend" class="eyebrow">New cases by day</h2>
+  <div class="region" role="region" aria-label="New cases by day" tabindex="0">
+  <table class="grid trend">
+    <caption>Names with a case, by the UTC day they were first seen. Last {{ o.trend | length }} days before the snapshot.</caption>
+    <thead><tr><th scope="col">Day</th><th scope="col" class="num">Cases</th><th scope="col">Relative size</th></tr></thead>
+    <tbody>
+    {% for d in o.trend %}
+      <tr><th scope="row">{{ m.code(d.date) }}</th><td class="num">{{ d.count }}</td><td><span class="bar mono" aria-hidden="true">{{ d.bar }}</span></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section aria-labelledby="h-disc">
+  <h2 id="h-disc" class="eyebrow">Discovery, all brands</h2>
+  <p class="page-sub">{{ o.names_total }} candidate names stored, {{ o.names_suppressed }} names suppressed as confirmed official. Names that match nothing are not kept as candidates. Sweeps, unresolved names, queued work and gaps are on <a href="{{ links.health() }}">Coverage &amp; Health</a>.</p>
+</section>
+{% endblock %}

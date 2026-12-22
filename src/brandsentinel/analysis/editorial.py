@@ -11,7 +11,7 @@ import re
 from brandsentinel.analysis import HTML_TYPES, Extractor, Page, node_text, register, unique_matches
 from brandsentinel.matching.normalize import skeleton_of
 
-VERSION = "editorial/1"
+VERSION = "editorial/2"  # /2: "not an official site" is a disclaimer cue
 MAX_LD_SCRIPTS = 5
 MAX_LD_BYTES = 64 * 1024
 MAX_TYPES = 20
@@ -38,7 +38,8 @@ _PARODY = re.compile(
 )
 _DISCLAIMER = re.compile(
     r"(?<![a-z])(?:not\s+(?:affiliated|associated|connected|endorsed|sponsored)|no\s+affiliation|"
-    r"unofficial|fan\s+(?:site|page)|independent\s+(?:of|from)|disclaimer)(?![a-z])"
+    r"unofficial|fan\s+(?:site|page)|independent\s+(?:of|from)|disclaimer|"
+    r"not\s+(?:an?\s+|the\s+)?official\s+(?:site|website|web\s+site|page|account|channel|app))(?![a-z])"
 )
 _CRITICAL = re.compile(
     r"(?<![a-z])(?:critics?|criticism|criticised|criticized|allegations?|alleged(?:ly)?|"

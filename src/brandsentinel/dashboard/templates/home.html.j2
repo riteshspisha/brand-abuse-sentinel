@@ -1,0 +1,177 @@
+{#- The public landing page, ported from the accepted DP-2 overview (r8b). It shows no
+    snapshot data, no case and no token: everything below is fixed text and a synthetic
+    illustration. The workspace starts behind sign-in at links.today(). -#}
+{% macro shield() %}<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2l8 3.5v6c0 5-3.4 9-8 10.5C7.4 20.5 4 16.5 4 11.5v-6z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 12.5l2.4 2.4 4.6-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>{% endmacro %}
+{#- The pipeline illustration (geometry from the DP-2 overview). data-p and data-n name the
+    links and nodes that static/home.js moves; without the script it is a still picture. -#}
+{% macro flow(mode, still) %}
+{% set SX, Y = 82, 190 %}
+{% set src = [("ct", "Certificate logs", 110, "M6 6h12M6 10h12M6 14h8M6 18h5"), ("perm", "Permutations", 190, "M5 8h3l8 8h3M5 16h3l2.5-2.5M13.5 10.5 16 8h3"), ("manual", "Submitted", 270, "M12 6v12M6 12h12")] %}
+{% set nodes = [("match", "Match", 350, "M12 4v3M12 17v3M4 12h3M17 12h3"), ("analyze", "Analyze", 545, "M12 5 4 9l8 4 8-4zM4 13l8 4 8-4"), ("evidence", "Evidence", 740, "M8 4h6l4 4v12H8zM10.5 14l1.8 1.8 3.2-3.4"), ("priority", "Priority", 935, "M7 18v-4M12 18V9M17 18V5")] %}
+<svg class="fx fx-{{ mode }}" data-flow="{{ mode }}" viewBox="0 {{ 70 if mode == 'hero' else 50 }} 1000 {{ 256 if mode == 'hero' else 276 }}" aria-hidden="true" focusable="false">
+  <g>
+    {% for id, label, y, g in src %}<path class="fx-link" data-p="{{ id }}" d="M {{ SX + 18 }} {{ y }} C 230 {{ y }}, 250 {{ Y }}, 318 {{ Y }}"/>{% endfor %}
+    {% for n in nodes[1:] %}{% set a = nodes[loop.index0] %}<path class="fx-link" data-p="{{ a[0] }}-{{ n[0] }}" d="M {{ a[2] + 32 }} {{ Y }} L {{ n[2] - 32 }} {{ Y }}"/>{% endfor %}
+  </g>
+  <g>
+    {% for id, label, y, g in src %}<g class="fx-node" data-n="{{ id }}"><rect x="{{ SX - 18 }}" y="{{ y - 18 }}" width="36" height="36" rx="9"/><path class="fx-g" d="{{ g }}" transform="translate(71.2 {{ y - 10.8 }}) scale(0.9)"/><text class="fx-t fx-t-s" x="{{ SX }}" y="{{ y + 38 }}" text-anchor="middle">{{ label }}</text></g>{% endfor %}
+    {% for id, label, x, g in nodes %}<g class="fx-node fx-main" data-n="{{ id }}"><circle class="fx-halo" cx="{{ x }}" cy="{{ Y }}" r="56"/><rect x="{{ x - 32 }}" y="{{ Y - 32 }}" width="64" height="64" rx="14"/>{% if loop.first %}<circle class="fx-g" cx="{{ x }}" cy="{{ Y }}" r="6"/>{% endif %}<path class="fx-g" d="{{ g }}" transform="translate({{ x - 13.8 }} 176.2) scale(1.15)"/><text class="fx-t" x="{{ x }}" y="{{ Y + 62 }}" text-anchor="middle">{{ label }}</text></g>{% endfor %}
+  </g>
+  <g data-dots="">
+    {% if still %}{% for x, y, c in [(150, 112, ""), (175, 268, " keep"), (140, 190, ""), (318, 190, " drop"), (447, 190, " keep"), (642, 190, " keep"), (838, 190, " keep")] %}<circle class="fx-dot{{ c }}" cx="{{ x }}" cy="{{ y }}" r="{{ 4.5 if c == ' keep' else 3.5 }}"/>{% endfor %}{% endif %}
+  </g>
+</svg>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+{% if not served %}
+<meta http-equiv="Content-Security-Policy" content="{{ csp }}">
+{% endif %}
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrandSentinel · See the impersonation. Understand the evidence.</title>
+<style>{{ css }}</style>
+{% if served %}
+<script src="/static/home.js" defer></script>
+{% endif %}
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#main">{{ shield() }}<span>BrandSentinel<span class="brand-sub"> overview</span></span></a>
+  <nav aria-label="On this page">
+    <ul>
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#safety">Safety</a></li>
+      <li><a href="#real">What is real</a></li>
+    </ul>
+  </nav>
+  <a class="btn btn-ghost" href="{{ links.today() }}">Launch workspace <span aria-hidden="true">→</span></a>
+</header>
+
+<main id="main" class="body" tabindex="-1">
+<section class="hero" aria-labelledby="h-what">
+  <p class="eyebrow eyebrow-accent">Local-first brand-abuse detection</p>
+  <h1 id="h-what"><span class="sr">BrandSentinel: </span><span class="l">See the impersonation.</span> <span class="l l2">Understand the evidence.</span></h1>
+  <p class="lede">BrandSentinel finds look-alike websites that abuse an organization's brand, collects evidence without trusting them, and explains every priority it assigns.</p>
+  <figure class="flow">
+    {{ flow("hero", true) }}
+    <figcaption class="flow-cap">
+      <span class="tag">Illustration · synthetic · not live telemetry</span>
+      <span class="legend"><span class="key"><i class="k-drop" aria-hidden="true"></i>only counted</span><span class="key"><i class="k-keep" aria-hidden="true"></i>becomes a case</span></span>
+      <button type="button" class="motion" data-motion="" hidden>Play motion</button>
+    </figcaption>
+    <p class="sr">Illustration: names arrive from public certificate logs, generated permutations and analyst submissions. Most do not match the Brand Registry and are only counted. Candidates become cases: they are analyzed, their evidence is recorded, and the policy assigns a priority with its reasons.</p>
+  </figure>
+  <div class="ctas">
+    <a class="btn btn-primary" href="{{ links.today() }}">Launch workspace <span aria-hidden="true">→</span></a>
+    <a class="btn" href="#how">How it works</a>
+  </div>
+  <p class="fine">The workspace needs a local sign-in token. It shows recorded cases from a published snapshot; nothing on this page is monitoring data.</p>
+</section>
+
+<ul class="pillars" aria-label="What it does">
+  <li><h2>Discover</h2><p>Look-alike names from certificate logs, permutations and submissions, matched against the Brand Registry.</p></li>
+  <li><h2>Investigate</h2><p>Evidence collected without trusting the site: guarded fetches, sandboxed rendering and image analysis.</p></li>
+  <li><h2>Understand</h2><p>A deterministic, versioned policy turns evidence into a priority. Every point cites a fact.</p></li>
+</ul>
+
+<section id="problems" class="sec" aria-labelledby="h-problems">
+  <p class="eyebrow">The problem</p>
+  <h2 id="h-problems">Brand abuse hides in plain sight</h2>
+  <ol class="cards">
+    <li><span class="num">01</span><h3>Credential phishing</h3><p>Sign-in pages that present the brand.</p></li>
+    <li><span class="num">02</span><h3>Donation and payment fraud</h3><p>Appeals and QR codes sending money to unconfirmed payees.</p></li>
+    <li><span class="num">03</span><h3>Clones and copied assets</h3><p>Official logos and content on look-alike names.</p></li>
+    <li><span class="num">04</span><h3>Look-alike names</h3><p>Letters from other scripts, typos, hyphens, parked names.</p></li>
+  </ol>
+  <div class="panel">
+    <h3>Why it is hard</h3>
+    <dl>
+      <dt>Volume</dt><dd>Certificate logs carry a constant stream of new names; almost all are irrelevant.</dd>
+      <dt>Hostile content</dt><dd>The pages are built by the people you are investigating, so collecting them is itself a risk.</dd>
+      <dt>Absence</dt><dd>A name you never saw, or a page you could not observe, tells you nothing.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="how" class="sec" aria-labelledby="h-how">
+  <p class="eyebrow">How it works</p>
+  <h2 id="h-how">From a name to an explained priority</h2>
+  <p class="sub">Each step is recorded with the evidence it produced. Nothing is inferred from silence.</p>
+  <figure class="flow flow-story">
+    {{ flow("story", false) }}
+    <figcaption class="flow-cap"><span class="tag">Synthetic name · not a recorded case · not live</span></figcaption>
+    <div class="story" data-story="" data-name="donate-lumina[.]test" hidden>
+      <div class="story-steps" role="group" aria-label="Steps">
+        {% for t in ["Discover", "Match", "Analyze", "Evidence", "Priority"] %}<button type="button" class="step-btn" data-step="" data-title="{{ t }}" aria-current="false"><span class="num">0{{ loop.index }}</span> {{ t }}</button>{% endfor %}
+      </div>
+      <div class="story-nav"><button type="button" class="btn" data-prev="">Previous step</button><button type="button" class="btn btn-primary" data-next="">Next step</button></div>
+      <p class="story-status" data-status="" role="status" aria-live="polite"></p>
+    </div>
+  </figure>
+  <ol class="steps">
+    <li><span class="num">01</span><div><strong>Discover</strong><p>A name arrives from a certificate log, a bounded permutation sweep of an official domain, or an analyst's submission. Reading a log is not visiting the site.</p></div></li>
+    <li><span class="num">02</span><div><strong>Match</strong><p>The name is compared with the Brand Registry. Most names match nothing and are only counted; a match becomes a case.</p></div></li>
+    <li><span class="num">03</span><div><strong>Analyze</strong><p>DNS, registration and certificate data are collected, the page is fetched through guarded connections, and, where enabled, rendered and its images examined in isolated containers.</p></div></li>
+    <li><span class="num">04</span><div><strong>Evidence</strong><p>Observed facts, derived signals and claims made by the page are recorded apart. What could not be seen is recorded as unknown.</p></div></li>
+    <li><span class="num">05</span><div><strong>Priority</strong><p>A versioned policy adds points for cited evidence and assigns a priority. An analyst reviews it in the workspace and records a verdict.</p></div></li>
+  </ol>
+</section>
+
+<section id="evidence" class="sec" aria-labelledby="h-evidence">
+  <p class="eyebrow">Evidence, not verdicts</p>
+  <h2 id="h-evidence">Every point cites a fact</h2>
+  <ul class="ticks">
+    <li>The same evidence and the same policy always give the same result.</li>
+    <li>Stored scores are never rewritten; a new policy adds rows.</li>
+    <li>Unknown stays visible: a page that could not be seen is never treated as safe.</li>
+    <li>A priority set by the rules alone is provisional until an analyst reviews it.</li>
+  </ul>
+  <p class="callout">A priority ranks what to look at first. It is not a finding of fraud.</p>
+</section>
+
+<section id="safety" class="sec" aria-labelledby="h-safety">
+  <p class="eyebrow">Trust boundaries</p>
+  <h2 id="h-safety">Built to touch hostile content safely</h2>
+  <p class="sub">BrandSentinel visits pages built by the people it investigates, so every contact is guarded and the riskiest work is isolated.</p>
+  <ol class="cards">
+    <li><span class="num">01</span><h3>Observe only</h3><p>GET and HEAD only. No logins, forms, payments or contact beyond fetching.</p></li>
+    <li><span class="num">02</span><h3>Every connection guarded</h3><p>Public addresses only, ports 80 and 443, pinned DNS, every redirect re-checked.</p></li>
+    <li><span class="num">03</span><h3>Hostile content isolated</h3><p>Pages are rendered and images decoded only in locked-down containers. Static HTML, DNS, registration and certificate data are still parsed on the host: a stated residual risk, as is that containers are not virtual machines.</p></li>
+    <li><span class="num">04</span><h3>Local and read-only workspace</h3><p>The workspace listens on this computer only, needs a one-time token, and reads a published snapshot: it never opens the live store.</p></li>
+  </ol>
+</section>
+
+<section id="real" class="sec" aria-labelledby="h-real">
+  <p class="eyebrow">Status</p>
+  <h2 id="h-real">What is real today</h2>
+  <p class="sub">Implemented does not mean running: live collection is not authorized as an ongoing activity, and no real-world detection rate has been measured.</p>
+  <div class="cols">
+    <div class="col"><h3>Implemented</h3><p>In the engine, tested, and installed through a gated promotion.</p>
+      <ul><li>Discovery from certificate logs, permutation sweeps and submissions</li><li>Registry matching</li><li>Guarded fetching and enrichment</li><li>Sandboxed rendering and image analysis</li><li>Deterministic, explainable scoring</li><li>Command-line triage, reports and CSV</li></ul></div>
+    <div class="col"><h3>Development only</h3><p>Tested on a developer machine; not installed in production.</p>
+      <ul><li>This analyst workspace, read-only, over a published snapshot</li><li>A provisional registry for the Isha Foundation; no entry is confirmed by the organization</li><li>One bounded sweep, with scores that are provisional and partly misleading</li></ul></div>
+    <div class="col"><h3>Not built</h3><p>Planned or undecided. Not shown as working anywhere.</p>
+      <ul><li>Recording verdicts from the workspace</li><li>Live updates of the workspace</li><li>Monitoring impersonating social accounts</li><li>Decision models</li></ul></div>
+  </div>
+</section>
+
+<section id="start" class="sec" aria-labelledby="h-start">
+  <p class="eyebrow">Where to start</p>
+  <h2 id="h-start">Choose your way in</h2>
+  <ul class="doors">
+    <li><a class="door" href="{{ links.today() }}"><span class="who">I triage cases</span><strong>Today, in the workspace</strong><span class="d">What to review first, evidence still to get, and what needs attention. Sign-in required.</span></a></li>
+    <li><a class="door" href="{{ links.knowledge() }}"><span class="who">I am new here</span><strong>Knowledge Center</strong><span class="d">How to investigate a case, what a priority means and the rules in force. Sign-in required.</span></a></li>
+    <li><a class="door" href="#real"><span class="who">I review the product</span><strong>What is real today</strong><span class="d">What the engine does, what is development only, and what is not built.</span></a></li>
+  </ul>
+</section>
+</main>
+<footer class="foot">
+  <span>BrandSentinel · the illustration is synthetic and is not telemetry. Recorded cases appear only in the workspace.</span>
+  <span><a href="{{ links.today() }}">Workspace</a> · <a href="#how">How it works</a></span>
+</footer>
+</body>
+</html>
