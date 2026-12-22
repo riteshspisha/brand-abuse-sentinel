@@ -69,7 +69,10 @@
   }
 
   function poll() {
+    var controller = new AbortController();
+    var timeout = window.setTimeout(function () { controller.abort(); }, POLL_MS);
     fetch("/feed", {
+      signal: controller.signal,
       credentials: "same-origin", cache: "no-store", redirect: "manual",
       headers: { "accept": "application/json" }
     }).then(function (r) {
@@ -84,7 +87,10 @@
     }).catch(function () {
       show("down", "Disconnected from the dashboard server" +
         (lastOk ? " since " + clock(lastOk) : "") + ". Showing the data loaded earlier.");
-    }).then(function () { window.setTimeout(poll, POLL_MS); });
+    }).finally(function () {
+      window.clearTimeout(timeout);
+      window.setTimeout(poll, POLL_MS);
+    });
   }
 
   poll();

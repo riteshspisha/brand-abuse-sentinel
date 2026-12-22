@@ -149,16 +149,16 @@ def test_the_dashboard_never_references_the_live_store_writers():
     assert 'sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)' in text
     assert text.count("conn.deserialize(data)") == 1
     # export.py connects to in-memory copies of the source (closed: deserialized bytes;
-    # live: the online backup's target) and to its own new file. The only connection to a
-    # store file is open_live_store's, read-only by URI (`mode=ro`), never a writer.
+    # live: backup of a private copy) and its own new snapshot. No source URI.
     text = (DASHBOARD / "export.py").read_text(encoding="utf-8")
     assert text.count("sqlite3.connect(") == 4
     assert text.count('sqlite3.connect(":memory:", isolation_level=None)') == 2
     assert "sqlite3.connect(db, isolation_level=None)" in text
-    assert text.count("sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5.0)") == 1
-    assert text.count("mode=ro") == 2  # the URI, and the docstring that explains it
+    assert text.count("sqlite3.connect(uri, uri=True, isolation_level=None)") == 1
+    assert text.count("mode=ro") == 1
     live = text[text.index("def open_live_store(") : text.index("def open_store_copy(")]
-    assert '"?mode=ro"' in live and "sqlite3.connect(uri," in live and "src.backup(mem" in live
+    assert 'uri = (Path(scratch) / DB_NAME).as_uri() + "?mode=ro"' in live
+    assert "sqlite3.connect(uri," in live and "copy.backup(mem" in live
     # feed.py reads the store only through the exporter.
     feed = (DASHBOARD / "feed.py").read_text(encoding="utf-8")
     assert "sqlite3" not in feed
@@ -251,8 +251,13 @@ def test_a_root_under_a_marker_holding_directory_is_refused(seeded, tmp_path):
     store, *_ = seeded
     base = tmp_path / "store-like"
     base.mkdir()
-    (base / MARKER_NAME).write_text("{}", encoding="utf-8")
+    from brandsentinel.dashboard.export import ExportError
+
     make_snapshot(store.conn, base / "snaps")
+    (base / MARKER_NAME).write_text("{}", encoding="utf-8")
+    with pytest.raises(ExportError, match="export_bad_path"):
+        make_snapshot(store.conn, base / "other")
+    assert not (base / "other").exists()
     refused(base / "snaps", "snapshot_live_path")
 
 

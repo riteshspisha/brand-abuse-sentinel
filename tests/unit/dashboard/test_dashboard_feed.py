@@ -224,3 +224,116 @@ def test_a_linked_feed_file_is_not_followed(tmp_path):
     real.write_text(_status().model_dump_json())
     (tmp_path / "FEED").symlink_to(real)
     assert F.read_status(str(tmp_path), publisher_uid=os.geteuid(), allow_same_owner=True) is None
+
+
+def test_fifo_controls_are_nonblocking(tmp_path):
+    import subprocess
+    import sys
+
+    for name in ("FEED", "CURRENT"):
+        os.mkfifo(tmp_path / name)
+    subprocess.run(  # noqa: S603 - fixed local test program
+        [
+            sys.executable,
+            "-c",
+            """
+import os, sys
+from brandsentinel.dashboard.feed import read_status
+from brandsentinel.dashboard.holder import SnapshotHolder
+from types import SimpleNamespace
+assert read_status(sys.argv[1], publisher_uid=os.geteuid(), allow_same_owner=True) is None
+cfg = SimpleNamespace(snapshot_root=sys.argv[1], publisher_uid=os.geteuid(), development=True)
+assert SnapshotHolder(cfg)._published_id() is None
+""",
+            str(tmp_path),
+        ],
+        check=True,
+        timeout=4,
+    )
+
+
+def test_status_rejects_nonfinite_time(tmp_path):
+    (tmp_path / "FEED").write_text(
+        _status(checked_at=123.5).model_dump_json().replace("123.5", "1e999")
+    )
+    assert F.read_status(str(tmp_path), publisher_uid=os.geteuid(), allow_same_owner=True) is None
+
+
+def test_status_never_truncates_existing_file(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    os.link(victim, tmp_path / ".FEED.tmp")
+    F.write_status(tmp_path, _status())
+    assert victim.read_text() == "keep"
+
+
+def test_feed_refuses_linked_parent_even_on_failure(tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    with pytest.raises(X.ExportError):
+        _feed(tmp_path / "missing", link / "root").tick()
+    assert not (tmp_path / "root").exists()
+
+
+def test_live_sqlite_only_opens_private_copy(live, monkeypatch):
+    _, data, _ = live
+    before = {p: p.read_bytes() for p in data.glob("brandsentinel.db*")}
+    connect = X.sqlite3.connect
+
+    def checked(name, *args, **kwargs):
+        assert str(data) not in str(name)
+        return connect(name, *args, **kwargs)
+
+    monkeypatch.setattr(X.sqlite3, "connect", checked)
+    X.open_live_store(str(data)).close()
+    assert before == {p: p.read_bytes() for p in before}
+
+
+def test_feed_rechecks_current_and_recovers(live, tmp_path):
+    _, data, _ = live
+    root = tmp_path / "root"
+    feed = _feed(data, root)
+    assert feed.tick() == "published"
+    (root / "CURRENT").unlink()
+    assert feed.tick() == "published"
+    assert feed.status.snapshot_id == (root / "CURRENT").read_text().strip()
+
+
+def test_live_wal_replaced_before_open_is_refused(live, monkeypatch):
+    _, data, _ = live
+    wal = data / (X.DB_NAME + "-wal")
+    saved = data / "saved"
+    original = os.open
+
+    def swap(name, *args, **kwargs):
+        if name == wal.name and not saved.exists():
+            wal.rename(saved)
+            wal.write_bytes(saved.read_bytes())
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap)
+    with pytest.raises(X.ExportError, match="export_source_changed"):
+        X.open_live_store(str(data))
+    saved.replace(wal)
+
+
+def test_stale_until_the_served_snapshot_catches_up():
+    sid = "20270101T000000Z-0000abcd"
+    status = _status(checked_at=1995.0, snapshot_id=sid)
+    for served, now, state in (
+        ("old", 2000, "stale"),
+        (sid, 1994, "stale"),
+        (sid, 2030, "stale"),
+        (sid, 2000, "live"),
+    ):
+        result = F.describe(status, served_id=served, created_at=1, refused=None, now=now)
+        assert result["state"] == state
+
+
+def test_error_heartbeat_cannot_enter_store_through_alias(live, tmp_path):
+    _, data, _ = live
+    alias = tmp_path / "alias"
+    alias.symlink_to(data)
+    with pytest.raises(X.ExportError, match="export_bad_path"):
+        _feed(alias, data / "nested").tick()
+    assert not (data / "nested").exists()

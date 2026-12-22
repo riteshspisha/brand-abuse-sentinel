@@ -359,17 +359,20 @@ It keeps the dashboard current while development observations change, with the e
 and atomic publication above, and the server's background refresh (`refresh_seconds`)
 that already swaps in a newly published snapshot. No server restart and no manual export.
 
-- **Change detection.** Each tick compares the identity (inode, size, mtime) of the
-  database and its `-wal`. While they are unchanged nothing is read.
-- **Reading a store the pipeline holds open** (`export.open_live_store`). The path, root,
-  link and production-classification checks run before and after, as for a closed store;
-  the database, `-wal` and `-shm` must be single-link regular files of this account, and a
-  rollback `-journal` is refused as busy. SQLite opens the database read-only
-  (`mode=ro`, defensive, no triggers or views) and its online backup API copies every page
-  in **one** step into memory: one read transaction, one committed state. A WAL reader
-  never blocks the writer and never sees an uncommitted row; like every WAL reader it
-  takes a read mark in `-shm`, and it writes nothing else and never checkpoints. A
-  closed store is still read as bytes, never opened by SQLite.
+- **Change detection.** Every tick checks store classification, file identities and
+  the published pointer. An unchanged store skips copying while its snapshot is current.
+- **Live reads.** Run the feed in a separate process from the writer. Closing a raw file
+  descriptor can release SQLite locks held by the same process. The feed checks the
+  database, WAL and shared memory files for ownership, regular type and single links.
+  It copies the database and WAL through no-follow descriptors into a private temporary
+  directory under `/tmp` (up to 512 MiB plus SQLite overhead). SQLite opens only that
+  copy in read-only mode and rebuilds its own WAL index to recover committed rows.
+  A rollback journal or a change detected during copying causes a retry on the next
+  tick. Sustained writes can delay updates. Normal exits remove the private copy.
+  A hard kill can leave sensitive raw data there. Closed stores are read into memory.
+- **Publication.** The publisher pins the directory, checks ancestors and refuses links
+  and store markers before creating control files. Use a dedicated publisher-owned
+  directory, one feed per root. FEED and CURRENT reads are bounded and nonblocking.
 - **No repeated exports.** The digest of the snapshot's rows (and of the policy, registry
   and commit) is compared with the last published one; equal data is discarded
   unpublished.
@@ -378,8 +381,8 @@ that already swaps in a newly published snapshot. No server restart and no manua
   next tick tries again.
 - **What the pages show.** Signed-in pages load `/static/feed.js`, which polls the
   authenticated `/feed` (ids, times and codes, `no-store`) every 10 s and shows one of:
-  live, stale (no check for three intervals), error, refused, stopped, manual (no feed
-  running) or no snapshot; *disconnected* when the server does not answer, and *signed
+  live, stale (over three intervals with a 30 s minimum, a future check or a snapshot mismatch), error, refused, stopped, manual (no feed
+  running) or no snapshot; *disconnected* when a poll fails or times out after 10 s, and *signed
   out* when the session ended. When the server serves a newer snapshot, the page reloads,
   so every view on it comes from one snapshot; while a form field has focus, it offers a
   reload button instead. Text is set with `textContent` only. The indicator says that no

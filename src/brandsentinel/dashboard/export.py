@@ -5,8 +5,8 @@
 
 It exports a **closed, idle development store**: one that no process has open, so it has
 no `-wal` or `-shm` file. A development store that a running pipeline holds open is read
-by `open_live_store` (used by the automatic feed, `dashboard.feed`): SQLite's read-only
-online backup copies it into memory inside one read transaction (see that function).
+by `open_live_store` (used by the automatic feed, `dashboard.feed`): SQLite recovers
+a private copy of the database and WAL (see that function).
 
 The source is never opened by SQLite and never written:
 
@@ -52,12 +52,13 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
-import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
 from brandsentinel.dashboard import schema_dashboard_v3 as S
+from brandsentinel.dashboard import snapshot as controls
 from brandsentinel.dashboard.snapshot import FORMAT, PRODUCTION_PATHS, SNAPSHOT_ID
 
 MAX_SOURCE_BYTES = 512 * 1024 * 1024  # the closed store is read into memory (twice: bytes + db)
@@ -114,8 +115,9 @@ def _store_checks(data_dir: Path) -> None:
     from brandsentinel.store.identity import StoreRefused
 
     try:
-        identity.check_integrity(data_dir)
         found = identity.classify(data_dir, identity.load_anchor())
+        if not found.production:
+            identity.check_integrity(data_dir)
     except StoreRefused as e:
         raise ExportError("export_store_integrity", ",".join(getattr(e, "checks", ()) or ())) from e
     if found.production:
@@ -127,6 +129,19 @@ def _siblings(dir_fd: int) -> set[str]:
     return {n for n in names if n.startswith(DB_NAME) and n != DB_NAME}
 
 
+@contextlib.contextmanager
+def source_directory(path: Path):
+    _store_checks(path)
+    try:
+        with controls.control_root(str(path), {os.geteuid()}) as fd:
+            yield fd
+            if not os.path.samestat(os.fstat(fd), path.lstat()):
+                raise ExportError("export_source_changed")
+            _store_checks(path)
+    except (controls.SnapshotError, OSError) as e:
+        raise ExportError("export_bad_path") from e
+
+
 def open_closed_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES):
     """Return an in-memory copy of a closed store's database, or raise ExportError."""
     if os.geteuid() == 0:
@@ -134,16 +149,11 @@ def open_closed_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES
     if not os.path.isabs(data_dir) or any(p in (".", "..") for p in data_dir.split("/")):
         raise ExportError("export_bad_path", "the data directory must be absolute")
     path = Path(data_dir)
-    _store_checks(path)
-    try:
-        dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError as e:
-        raise ExportError("export_bad_path", f"cannot open the data directory ({e.errno})") from e
-    try:
+    with source_directory(path) as dir_fd:
         if _siblings(dir_fd):
             raise ExportError("export_source_busy", "the store has -wal/-shm/-journal files")
         try:
-            fd = os.open(DB_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            fd = os.open(DB_NAME, controls._FILE_FLAGS, dir_fd=dir_fd)
         except OSError as e:
             raise ExportError("export_bad_path", f"cannot open the database ({e.errno})") from e
         try:
@@ -168,9 +178,6 @@ def open_closed_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES
         )
         if not same or len(data) != st.st_size or _siblings(dir_fd):
             raise ExportError("export_source_changed", "the store changed while it was read")
-    finally:
-        os.close(dir_fd)
-    _store_checks(path)  # repeated: a swap of the directory between the checks is refused
     if bytes(data[:16]) != b"SQLite format 3\x00":
         raise ExportError("export_source_schema", "not an SQLite database")
     # A cleanly closed WAL store keeps its WAL header (bytes 18-19 = 2) with no -wal file
@@ -211,68 +218,65 @@ def _regular_single(dir_fd: int, name: str) -> os.stat_result | None:
 
 
 def open_live_store(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES):
-    """A consistent in-memory copy of a development store that a running pipeline holds
-    open (WAL mode: `-wal` and `-shm` present). Never the production store.
+    """Recover a stable private DB/WAL pair. SQLite never opens a source pathname.
 
-    The same path, root and classification checks as `open_closed_store` run before and
-    after. The database, `-wal` and `-shm` must be single-link regular files owned by this
-    account. SQLite opens the database read-only (`mode=ro`, defensive, no triggers or
-    views) and the online backup API copies every page in **one** step, so the copy is
-    one committed state: a WAL reader sees a fixed snapshot while the writer goes on, and
-    is never blocked. As every WAL reader does, it takes a read mark in `-shm`; it writes
-    nothing else and never checkpoints. A rollback `-journal` (a write in progress outside
-    WAL) is refused as busy. Afterwards the database must still be the same file."""
+    Run separately from the writer (closing a raw fd can drop process-local locks).
+    SQLite rebuilds its own WAL index and ignores incomplete transactions. A concurrent
+    change during the bounded copy invalidates this tick, including a WAL reset.
+    """
     if os.geteuid() == 0:
         raise ExportError("export_refused_root")
     if not os.path.isabs(data_dir) or any(p in (".", "..") for p in data_dir.split("/")):
-        raise ExportError("export_bad_path", "the data directory must be absolute")
-    path = Path(data_dir)
-    _store_checks(path)
-    try:
-        dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError as e:
-        raise ExportError("export_bad_path", f"cannot open the data directory ({e.errno})") from e
-    try:
-        if f"{DB_NAME}-journal" in _siblings(dir_fd):
-            raise ExportError("export_source_busy", "a rollback journal is present")
-        before = _regular_single(dir_fd, DB_NAME)
-        wal = _regular_single(dir_fd, f"{DB_NAME}-wal")
-        shm = _regular_single(dir_fd, f"{DB_NAME}-shm")
-        if before is None:
-            raise ExportError("export_bad_path", "no database")
-        if wal is None or shm is None:  # only an open WAL store is read live
-            raise ExportError("export_source_busy", "not a store held open in WAL mode")
-        if before.st_size + wal.st_size > max_source_bytes:
-            raise ExportError("export_source_too_large", f"over {max_source_bytes} bytes")
-    finally:
-        os.close(dir_fd)
-    uri = "file:" + urllib.parse.quote(str(path / DB_NAME)) + "?mode=ro"
-    mem = sqlite3.connect(":memory:", isolation_level=None)
-    try:
-        src = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5.0)
+        raise ExportError("export_bad_path")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bs-live-") as scratch:
+        with source_directory(Path(data_dir)) as directory:
+            names = (DB_NAME, DB_NAME + "-wal", DB_NAME + "-shm")
+            before = {name: _regular_single(directory, name) for name in names}
+            if before[DB_NAME] is None:
+                raise ExportError("export_bad_path")
+            if None in before.values() or DB_NAME + "-journal" in _siblings(directory):
+                raise ExportError("export_source_busy")
+            if sum(before[n].st_size for n in names[:2]) > max_source_bytes:
+                raise ExportError("export_source_too_large")
+            for name in names[:2]:
+                fd = os.open(name, controls._FILE_FLAGS, dir_fd=directory)
+                with os.fdopen(fd, "rb") as src, (Path(scratch) / name).open("xb") as dest:
+                    if _identity(os.fstat(fd)) != _identity(before[name]):
+                        raise ExportError("export_source_changed")
+                    remaining = before[name].st_size
+                    while remaining:
+                        chunk = src.read(min(remaining, 1 << 20))
+                        if not chunk:
+                            raise ExportError("export_source_changed")
+                        dest.write(chunk)
+                        remaining -= len(chunk)
+                    if _identity(os.fstat(fd)) != _identity(before[name]):
+                        raise ExportError("export_source_changed")
+            for name, st in before.items():
+                after = _regular_single(directory, name)
+                if after is None or _identity(after) != _identity(st):
+                    raise ExportError("export_source_changed")
+            if DB_NAME + "-journal" in _siblings(directory):
+                raise ExportError("export_source_changed")
+
+        mem = sqlite3.connect(":memory:", isolation_level=None)
         try:
-            _harden(src)
-            src.execute("PRAGMA query_only = ON")
-            src.backup(mem, pages=-1)  # one step: one read transaction, one committed state
-        finally:
-            src.close()
-        _harden(mem)
-        mem.execute("PRAGMA query_only = ON")
-    except sqlite3.Error as e:
-        mem.close()
-        busy = isinstance(e, sqlite3.OperationalError) and "locked" in str(e).lower()
-        raise ExportError("export_source_busy" if busy else "export_source_schema",
-                          type(e).__name__) from e  # fmt: skip
-    try:
-        after = os.stat(path / DB_NAME, follow_symlinks=False)
-    except OSError as e:
-        mem.close()
-        raise ExportError("export_source_changed", "the database disappeared") from e
-    if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) or after.st_nlink != 1:
-        mem.close()
-        raise ExportError("export_source_changed", "the database was replaced while read")
-    _store_checks(path)  # repeated: a swap of the directory between the checks is refused
-    return mem
+            uri = (Path(scratch) / DB_NAME).as_uri() + "?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as copy:
+                _harden(copy)
+                copy.execute("PRAGMA query_only = ON")
+                if copy.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    raise ExportError("export_source_schema")
+                copy.backup(mem)
+            _harden(mem)
+            mem.execute("PRAGMA query_only = ON")
+        except sqlite3.Error as e:
+            mem.close()
+            raise ExportError("export_source_schema", type(e).__name__) from e
+        except BaseException:
+            mem.close()
+            raise
+        return mem
 
 
 def open_store_copy(data_dir: str, *, max_source_bytes: int = MAX_SOURCE_BYTES):
@@ -671,24 +675,31 @@ def _rmtree_owned(path: Path) -> None:
     shutil.rmtree(path)
 
 
-def _check_root(root: Path) -> None:
-    """The publication root is this account's own real directory, not a link, and the
-    work area under it is a real directory: retention never follows a link."""
-    st = os.lstat(root)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-        raise ExportError("export_bad_path", "the root must be this account's own directory")
-    with contextlib.suppress(FileNotFoundError):
-        st = os.lstat(root / ".incoming")
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-            raise ExportError("export_bad_path", ".incoming is not this account's directory")
+@contextlib.contextmanager
+def publication_root(root: Path):
+    """Create and pin a publisher-owned root without following ancestor links."""
+    try:
+        with controls.control_root(str(root), {os.geteuid()}, create=True) as fd:
+            with contextlib.suppress(FileNotFoundError):
+                st = os.stat(".incoming", dir_fd=fd, follow_symlinks=False)
+                if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+                        or st.st_mode & 0o022):
+                    raise ExportError("export_bad_path")
+            yield fd
+    except controls.SnapshotError as e:
+        raise ExportError("export_bad_path") from e
 
 
 def _current(root: Path) -> str | None:
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        text = (root / "CURRENT").read_text(encoding="ascii").strip()
-    except OSError:
-        return None
-    return text if SNAPSHOT_ID.fullmatch(text) else None
+        if not controls._has_entry(fd, "CURRENT"):
+            return None
+        return controls._read_current(fd)[0]
+    except controls.SnapshotError as e:
+        raise ExportError("export_bad_path") from e
+    finally:
+        os.close(fd)
 
 
 def recover_and_retain(root: Path, now: float, *, keep_newest: int = KEEP_NEWEST) -> list[str]:
@@ -748,87 +759,90 @@ def publish(
     snapshot's rows is appended to `content_out`; when it equals `skip_if_content`, the
     snapshot is discarded unpublished and None is returned (no repeated exports)."""
     now = time.time() if now is None else now
-    root.mkdir(mode=0o750, parents=True, exist_ok=True)
-    _check_root(root)
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        os.fchmod(root_fd, 0o750)  # publisher control dir, group-readable by design
-    finally:
-        os.close(root_fd)
-    lock_fd = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
+    original = root
+    with publication_root(root) as root_fd:
+        os.fchmod(root_fd, 0o750)
+        root = Path(f"/proc/self/fd/{root_fd}")
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        lock_fd = os.open(".lock", flags, 0o600, dir_fd=root_fd)
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            if e.errno in (errno.EAGAIN, errno.EACCES):
-                raise ExportError("export_locked", "another export is running") from e
-            raise
-        recover_and_retain(root, now)
-        free = shutil.disk_usage(root).free
-        if free < 2 * max_snapshot_bytes:
-            raise ExportError("export_no_space", f"{free} bytes free")
-        sid = snapshot_id or _new_id(now)
-        incoming = root / ".incoming"
-        incoming.mkdir(mode=0o700, exist_ok=True)
-        work = incoming / sid
-        work.mkdir(mode=0o700)
-        digest = hashlib.sha256()
-        digest.update(repr(prov).encode())  # a new policy, registry or commit is new data
-        manifest = build(
-            source,
-            work,
-            snapshot_id=sid,
-            created_at=now,
-            mode=mode,
-            publisher_uid=os.geteuid(),
-            prov=prov,
-            max_snapshot_bytes=max_snapshot_bytes,
-            content=digest,
-        )
-        if content_out is not None:
-            content_out.append(digest.hexdigest())
-        if skip_if_content is not None and digest.hexdigest() == skip_if_content:
-            _rmtree_owned(work)
-            return None
-        if edit_manifest:
-            edit_manifest(manifest)
-        if _fail_at == "manifest":
-            raise ExportError("export_failed", "test interruption before the manifest")
-        (work / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-        for name in ("store.sqlite", "manifest.json"):
-            fd = os.open(work / name, os.O_RDONLY | os.O_CLOEXEC)
+            named = _regular_single(root_fd, ".lock")
+            if named is None or not os.path.samestat(named, os.fstat(lock_fd)):
+                raise ExportError("export_bad_path")
             try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.chmod(work / name, 0o440)
-        _fsync_dir(work)
-        final = root / sid
-        os.rename(work, final)
-        os.chmod(final, 0o550)  # noqa: S103 - sealed snapshot, group-readable by design
-        _fsync_dir(root)
-        if _fail_at == "after_rename":
-            raise ExportError("export_failed", "test interruption after the rename")
-        if publish_current:
-            tmp = root / ".CURRENT.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
-            with os.fdopen(fd, "w", encoding="ascii") as f:
-                f.write(sid + "\n")
-                f.flush()
-                os.fsync(f.fileno())
-            if _fail_at == "before_current":
-                raise ExportError("export_failed", "test interruption before CURRENT")
-            os.replace(tmp, root / "CURRENT")
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EACCES):
+                    raise ExportError("export_locked", "another export is running") from e
+                raise
+            recover_and_retain(root, now)
+            free = shutil.disk_usage(root).free
+            if free < 2 * max_snapshot_bytes:
+                raise ExportError("export_no_space", f"{free} bytes free")
+            sid = snapshot_id or _new_id(now)
+            incoming = root / ".incoming"
+            incoming.mkdir(mode=0o700, exist_ok=True)
+            work = incoming / sid
+            work.mkdir(mode=0o700)
+            digest = hashlib.sha256()
+            digest.update(repr(prov).encode())  # a new policy, registry or commit is new data
+            manifest = build(
+                source,
+                work,
+                snapshot_id=sid,
+                created_at=now,
+                mode=mode,
+                publisher_uid=os.geteuid(),
+                prov=prov,
+                max_snapshot_bytes=max_snapshot_bytes,
+                content=digest,
+            )
+            if content_out is not None:
+                content_out.append(digest.hexdigest())
+            if skip_if_content is not None and digest.hexdigest() == skip_if_content:
+                _rmtree_owned(work)
+                return None
+            if edit_manifest:
+                edit_manifest(manifest)
+            if _fail_at == "manifest":
+                raise ExportError("export_failed", "test interruption before the manifest")
+            (work / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            for name in ("store.sqlite", "manifest.json"):
+                fd = os.open(work / name, os.O_RDONLY | os.O_CLOEXEC)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.chmod(work / name, 0o440)
+            _fsync_dir(work)
+            final = root / sid
+            os.rename(work, final)
+            os.chmod(final, 0o550)  # noqa: S103 - sealed snapshot, group-readable by design
             _fsync_dir(root)
-        return final
-    finally:
-        os.close(lock_fd)  # releases the lock
+            if _fail_at == "after_rename":
+                raise ExportError("export_failed", "test interruption after the rename")
+            if publish_current:
+                tmp = root / ".CURRENT.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+                with os.fdopen(fd, "w", encoding="ascii") as f:
+                    f.write(sid + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                if _fail_at == "before_current":
+                    raise ExportError("export_failed", "test interruption before CURRENT")
+                os.replace(tmp, root / "CURRENT")
+                _fsync_dir(root)
+            return original / final.name
+        finally:
+            os.close(lock_fd)  # releases the lock
 
 
 def root_placement_ok(root: Path, data_dir: Path) -> bool:
     """The publication root is neither the store, inside it, above it, nor under a
     production path (`/opt/brandsentinel*` included). By path, before anything is created."""
-    root, data = Path(os.path.normpath(root)), Path(os.path.normpath(data_dir))
+    if ".." in root.parts or ".." in data_dir.parts:
+        return False
+    root, data = (Path("/" + str(p).lstrip("/")) for p in (root, data_dir))
     if root == data or data in root.parents or root in data.parents:
         return False
     if any(root == Path(p) or Path(p) in root.parents for p in PRODUCTION_PATHS):

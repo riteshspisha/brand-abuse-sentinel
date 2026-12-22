@@ -17,13 +17,14 @@ the Queue and Overview models built once per snapshot (bounded by `max_cases`).
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 import time
 from dataclasses import dataclass
 
 from brandsentinel.dashboard import insight, overview, pages
 from brandsentinel.dashboard.config import DashboardConfig
-from brandsentinel.dashboard.snapshot import SNAPSHOT_ID, Snapshot, SnapshotError, open_snapshot
+from brandsentinel.dashboard.snapshot import Snapshot, SnapshotError, open_snapshot, published_id
 from brandsentinel.dashboard.views import QueueView, queue_view
 
 
@@ -60,14 +61,10 @@ class SnapshotHolder:
     # -- loading ---------------------------------------------------------------------------
 
     def _published_id(self) -> str | None:
-        from pathlib import Path
-
-        try:
-            text = (Path(self.config.snapshot_root) / "CURRENT").read_text(encoding="ascii")
-        except OSError:
-            return None
-        text = text.strip()
-        return text if SNAPSHOT_ID.fullmatch(text) else None
+        owners = {self.config.publisher_uid}
+        if self.config.development:
+            owners.add(os.geteuid())
+        return published_id(self.config.snapshot_root, owners)
 
     def refresh(self) -> bool:
         """Load the published snapshot if it differs from the current one. Returns True

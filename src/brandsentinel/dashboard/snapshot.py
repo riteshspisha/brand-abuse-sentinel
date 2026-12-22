@@ -281,7 +281,7 @@ def _has_acl(fd: int) -> bool:
     return False
 
 
-def _walk_to_root(root: str) -> tuple[int, list[int], set[int]]:
+def _walk_to_root(root: str, *, create: bool = False) -> tuple[int, list[int], set[int]]:
     """Open `root` one component at a time from `/`, refusing links, production paths,
     marker-holding ancestors and ancestors that other accounts could replace. Returns
     the root's fd, every fd opened (pinned until close) and the ancestors' owners."""
@@ -301,6 +301,9 @@ def _walk_to_root(root: str) -> tuple[int, list[int], set[int]]:
         for i, name in enumerate(parts):
             parent = fd
             try:
+                if create:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(name, 0o750, dir_fd=parent)
                 fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
             except FileNotFoundError as e:
                 raise SnapshotError("snapshot_missing", "the snapshot root does not exist") from e
@@ -318,12 +321,41 @@ def _walk_to_root(root: str) -> tuple[int, list[int], set[int]]:
                 raise SnapshotError("snapshot_live_path", "an ancestor holds a store marker")
             if i < len(parts) - 1:
                 _check_ancestor(st)
+            # Even an error heartbeat must stay outside an unmarked development
+            # store, including when its input path was an alias we just refused.
+            if create and _has_entry(fd, "brandsentinel.db"):
+                raise SnapshotError("snapshot_live_path", "publication inside a store")
+            if create and st.st_uid not in (0, os.geteuid()):
+                raise SnapshotError("snapshot_linked", "untrusted publisher ancestor")
             owners.add(st.st_uid)  # the root included
         return fd, fds, owners
     except BaseException:
         for f in fds:
             os.close(f)
         raise
+
+
+@contextlib.contextmanager
+def control_root(root: str, owners: set[int], *, create: bool = False):
+    """Pin the validated control directory for pointer and heartbeat operations."""
+    fd, fds, ancestors = _walk_to_root(root, create=create)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid not in owners or not ancestors <= owners | {0} or st.st_mode & 0o022:
+            raise SnapshotError("snapshot_linked", "unsafe control directory")
+        yield fd
+    finally:
+        for opened in fds:
+            os.close(opened)
+
+
+def published_id(root: str, owners: set[int]) -> str | None:
+    try:
+        with control_root(root, owners) as fd:
+            sid, owner = _read_current(fd)
+            return sid if owner in owners else None
+    except (OSError, SnapshotError):
+        return None
 
 
 def _check_ancestor(st: os.stat_result) -> None:

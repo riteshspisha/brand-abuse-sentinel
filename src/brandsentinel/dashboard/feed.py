@@ -10,11 +10,10 @@ The served dashboard already swaps in a newly published snapshot (`holder.py`); 
 module only decides *when* to publish, and says how it is doing in `<root>/FEED`.
 
 - **Change detection, cheap:** each tick compares the identity (inode, size, mtime) of
-  the database and its `-wal`. Nothing is read while they are unchanged.
+  the database and sidecars. Store guards still run when unchanged.
 - **Safe reads:** a closed store is read as bytes (`open_closed_store`); a store a
-  running pipeline holds open is copied through SQLite's read-only online backup in one
-  read transaction (`open_live_store`). The pipeline is never blocked or written to, and
-  the production store is refused by both paths.
+  running pipeline holds open is read by recovering a private DB/WAL copy (`open_live_store`).
+  The production store is refused by both paths.
 - **No repeated exports:** the digest of the snapshot's rows is compared with the last
   published one; equal data is discarded unpublished.
 - **Failures stay visible:** an export error is recorded in `FEED` by its code, the last
@@ -28,8 +27,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import signal
-import stat
 import sys
 import threading
 import time
@@ -37,14 +36,17 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from brandsentinel.dashboard import snapshot as controls
 from brandsentinel.dashboard.export import (
     DB_NAME,
     ERRORS,
     ExportError,
     open_store_copy,
     provenance,
+    publication_root,
     publish,
     root_placement_ok,
+    source_directory,
 )
 from brandsentinel.dashboard.snapshot import SNAPSHOT_ID
 
@@ -57,7 +59,7 @@ DEFAULT_INTERVAL = 10.0
 class FeedStatus(BaseModel):
     """What `<root>/FEED` may hold: times, counts and codes, nothing from the store."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     format: str = Field(pattern=r"^bs-dashboard-feed/1$")
     interval: float = Field(ge=1.0, le=3600.0)
@@ -74,47 +76,45 @@ class FeedStatus(BaseModel):
 
 
 def source_token(data_dir: Path) -> tuple:
-    """The identity of the database and its `-wal`: changes with every commit."""
-    out = []
-    for name in (DB_NAME, f"{DB_NAME}-wal"):
-        try:
-            st = os.stat(data_dir / name, follow_symlinks=False)
-            out.append((st.st_ino, st.st_size, st.st_mtime_ns))
-        except FileNotFoundError:
-            out.append(None)
-    return tuple(out)
+    """Check classification every tick, even when data bytes are unchanged."""
+    with source_directory(data_dir) as directory:
+        out = []
+        for name in (".", DB_NAME, DB_NAME + "-wal", DB_NAME + "-shm", DB_NAME + "-journal"):
+            try:
+                st = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                out.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+            except FileNotFoundError:
+                out.append(None)
+        return tuple(out)
 
 
 def write_status(root: Path, status: FeedStatus) -> None:
-    tmp = root / ".FEED.tmp"
-    data = status.model_dump_json().encode()
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640)
-    try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, root / FEED_FILE)
+    with publication_root(root) as directory:
+        tmp = ".FEED." + secrets.token_hex(16)
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=directory
+        )
+        with os.fdopen(fd, "wb") as f:
+            f.write(status.model_dump_json().encode())
+            f.flush()
+            os.fsync(fd)
+        os.replace(tmp, FEED_FILE, src_dir_fd=directory, dst_dir_fd=directory)
 
 
 def read_status(root: str, *, publisher_uid: int, allow_same_owner: bool) -> FeedStatus | None:
-    """The publisher's `FEED`, or None when it is absent, not the publisher's, too large
-    or not of the expected form. Read without following links, capped."""
+    owners = {publisher_uid} | ({os.geteuid()} if allow_same_owner else set())
     try:
-        fd = os.open(Path(root) / FEED_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return None
-    try:
-        st = os.fstat(fd)
-        owners = {publisher_uid} | ({os.geteuid()} if allow_same_owner else set())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid not in owners or st.st_size > MAX_FEED_BYTES:
-            return None
-        raw = os.read(fd, MAX_FEED_BYTES + 1)
-    finally:
-        os.close(fd)
-    try:
+        with controls.control_root(root, owners) as directory:
+            fd = controls._open_regular(directory, FEED_FILE, "snapshot_missing")
+            try:
+                st = os.fstat(fd)
+                if st.st_uid not in owners or st.st_mode & 0o022:
+                    return None
+                raw = controls._read_fd(fd, FEED_FILE, MAX_FEED_BYTES, "snapshot_missing")
+            finally:
+                os.close(fd)
         return FeedStatus.model_validate_json(raw)
-    except (ValidationError, ValueError):
+    except (OSError, controls.SnapshotError, ValidationError, ValueError):
         return None
 
 
@@ -131,6 +131,12 @@ class Feed:
         interval: float = DEFAULT_INTERVAL,
         clock=time.time,
     ):
+        if (
+            not data_dir.is_absolute()
+            or not root.is_absolute()
+            or not root_placement_ok(root, data_dir)
+        ):
+            raise ExportError("export_bad_path")
         self.data_dir, self.root = data_dir, root
         self.policy, self.registry, self.code_commit = policy, registry, code_commit
         self.mode, self.clock = mode, clock
@@ -145,11 +151,14 @@ class Feed:
     def tick(self) -> str:
         """One check: `unchanged`, `published`, `same_data` or an error code."""
         now = self.clock()
-        token = source_token(self.data_dir)  # taken before the read: a later write re-exports
-        if token == self.token:
-            self._set(checked_at=now)
-            return "unchanged"
         try:
+            token = source_token(self.data_dir)
+            current = controls.published_id(str(self.root), {os.geteuid()})
+            if not current or current != self.status.snapshot_id:
+                self.content = self.token = None
+            if token == self.token and not self.status.error:
+                self._set(checked_at=now)
+                return "unchanged"
             source, how = open_store_copy(str(self.data_dir))
             try:
                 digests: list[str] = []
@@ -207,7 +216,6 @@ def main(argv: list[str] | None = None) -> int:
         print("refused: --interval must be between 1 and 3600 seconds", file=sys.stderr)
         return 2
     root = Path(a.root)
-    root.mkdir(mode=0o750, parents=True, exist_ok=True)
     feed = Feed(Path(a.data_dir), root, policy=a.policy, registry=a.registry,
                 code_commit=a.code_commit, mode=a.mode, interval=a.interval)  # fmt: skip
     stop = threading.Event()
@@ -222,8 +230,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"feed: {outcome}", flush=True)
             if a.once or stop.wait(a.interval):
                 break
-    finally:
         feed.stopped()
+    except (ExportError, OSError):
+        print("feed: export_bad_path", file=sys.stderr)
+        return ERRORS["export_bad_path"]
     return 0 if not feed.status.error else ERRORS.get(feed.status.error, 1)
 
 
@@ -235,7 +245,7 @@ if __name__ == "__main__":
 
 STATES = {
     "live": "Updates automatically when the development store changes.",
-    "stale": "The automatic feed has not checked the store recently: data may be out of date.",
+    "stale": "The dashboard may be behind the latest development data.",
     "error": "The automatic feed could not export the latest data; the last valid snapshot"
     " is shown.",
     "refused": "The newest snapshot was refused; the last valid snapshot is shown.",
@@ -263,10 +273,14 @@ def describe(
         state = "manual"
     elif status.stopped_at is not None and status.stopped_at >= (status.checked_at or 0):
         state = "stopped"
-    elif status.checked_at is None or now - status.checked_at > max(3 * status.interval, 30.0):
+    elif status.checked_at is None or not 0 <= now - status.checked_at <= max(
+        3 * status.interval, 30.0
+    ):
         state = "stale"
     elif status.error:
         state = "error"
+    elif status.snapshot_id and status.snapshot_id != served_id:
+        state = "stale"
     else:
         state = "live"
     return {
