@@ -67,41 +67,60 @@ Details, trust boundaries and the sandbox network: [Architecture](docs/concepts/
 
 ## Quickstart (safe, offline)
 
-Requirements: Linux, Python 3.12 and [uv](https://docs.astral.sh/uv/). No Docker, no
-network access beyond installing dependencies, and nothing outside the checkout. (The CLI
-itself is plain Python; the test suite's local network harness binds `127.77.0.0/24`,
-which Linux routes to loopback and macOS does not by default. macOS is untested.)
+Use a non-root Linux account, [uv](https://docs.astral.sh/uv/) and Python 3.12
+(the checkout pin). The package supports 3.12 and 3.13. Start at the repository root
+on a revision that includes the dashboard. Each worktree needs its own `.venv`.
+Deactivate any environment from another checkout and unset all `BRANDSENTINEL_*`
+variables in each shell. Keep the checkout and private demo directory separate.
 
 ```sh
-uv sync                                   # creates .venv from uv.lock (with the dev group)
-uv run brandsentinel version              # 0.2.1
-uv run brandsentinel registry validate    # the committed Brand Registry
-uv run brandsentinel match sadhguru.org.verify-login.xyz odisha.gov.in save-soil.shop
-uv run pytest -m "not docker and not lab and not models"
+uv sync --locked --group dashboard
+.venv/bin/brandsentinel version
+.venv/bin/brandsentinel registry validate
 ```
 
-From a clean clone (2026-11-06, commit `87c0d16`) the last command ran 1524 passed and
-1 skipped (no host Tesseract), in about 56 s.
+This installs the locked project, development tools and dashboard dependencies.
+Installation may download packages. The demo uses Linux loopback, including
+`127.77.0.0/24`. It needs no Docker, external services, credentials or JavaScript build.
+Use the worktree's executables directly. Include `--group dashboard` whenever you
+sync this environment so the served pages and tests keep their dependencies.
 
 ## Demo: from submission to explained case (offline, Linux)
 
 ```sh
-uv run python docs/demo/offline_demo.py /tmp/bs-demo
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases list
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases show 1
+DEMO="$HOME/.brandsentinel-demo"
+if [ ! -e "$DEMO" ]; then
+    .venv/bin/python docs/demo/offline_demo.py "$DEMO"
+fi
 ```
 
-This runs the real intake, queue, enrichment, hardened fetcher, extractors and policy over
-five synthetic lab pages. Name resolution and the web server are the test suite's local
-harness on loopback; no real site is contacted. The walkthrough and its expected output
-are in [Offline demo](docs/guide/demo.md). These synthetic results show how a case is
-built and explained. They are **not** a measure of real-world detection accuracy.
+Use this location exclusively for your synthetic demo. The first run processes five
+Lumina Foundation pages through intake, the queue, enrichment, fetching, extraction
+and scoring. Expect five `[ok]` rows. Later starts reuse the store. Stop on any error.
+For a new run use a fresh private directory throughout the walkthrough.
+
+```sh
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" status
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases list
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases show --json 1
+```
+
+**[Start the automatic feed and local dashboard](docs/development/dashboard.md#local-quickstart)**
+to inspect these cases in a browser and verify a live update. The
+[offline walkthrough](docs/guide/demo.md) explains the evidence and expected results.
+Always use an explicit scratch configuration. Even inspection can migrate a store
+and perform housekeeping. Never use production paths or credentials, and never commit
+tokens, snapshots, collected pages or private evidence. Live refresh is implemented.
+Scheduled external discovery is separate and remains unimplemented. Any external
+collection requires explicit authorization.
 
 ## Testing
 
 | Suite | Needs | Command |
 |---|---|---|
-| Unit, integration, security (no containers) | Python only | `uv run pytest -m "not docker and not lab and not models"` |
+| Backend demo and scoring | Locked dev dependencies | `.venv/bin/pytest tests/integration/test_offline_demo.py tests/unit/test_policy*.py` |
+| Dashboard including sign-in and feed | Dashboard group | `.venv/bin/pytest tests/unit/dashboard` |
+| Unit, integration, security (no containers) | Linux loopback | `.venv/bin/pytest -m "not docker and not lab and not models"` |
 | Real-container isolation and lab | Linux, rootless Docker, sandbox image, lab stack | `uv run pytest -m "docker or security"` |
 | Documentation | the docs toolchain | `uv run --no-project --with-requirements docs/requirements.txt mkdocs build --strict` |
 

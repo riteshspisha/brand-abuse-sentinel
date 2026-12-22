@@ -20,11 +20,22 @@ choose.
 ## Run it
 
 ```sh
-uv sync
-uv run python docs/demo/offline_demo.py /tmp/bs-demo
+uv sync --locked --group dashboard
+DEMO="$HOME/.brandsentinel-demo"
+if [ ! -e "$DEMO" ]; then
+    .venv/bin/python docs/demo/offline_demo.py "$DEMO"
+fi
 ```
 
-The script refuses to run if:
+Run from the repository root on Linux as your regular development account. Use a
+clean shell with no `BRANDSENTINEL_*` overrides. The pinned interpreter is Python 3.12.
+The commands reuse a successful run in the same shell. In a new terminal set
+`DEMO="$HOME/.brandsentinel-demo"` again. Reserve this private location outside
+the checkout for these fixtures. If initialization failed, investigate the error and
+choose a fresh path rather than opening a partial store.
+
+The demo creates `demo.yaml` with an absolute `data_dir` and initializes SQLite
+under `data/`. The script refuses to run if:
 
 - the directory already exists;
 - the directory is under `/var/lib/brandsentinel`;
@@ -50,7 +61,7 @@ a test (`tests/integration/test_offline_demo.py`).
 ## Inspect the cases
 
 ```sh
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases list
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases list
 ```
 
 ```text
@@ -63,7 +74,7 @@ uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases list
 ```
 
 ```sh
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases show 1
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases show 1
 ```
 
 Abridged:
@@ -121,10 +132,10 @@ Provenance:
 ## More views of the same store
 
 ```sh
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml cases show --json 1   # bundle + result, machine-readable
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml report --index        # HTML under /tmp/bs-demo/data/reports/
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml export csv            # CSV on stdout
-uv run brandsentinel -c /tmp/bs-demo/demo.yaml status                # jobs: media and render pending (no sandbox)
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases show --json 1   # bundle + result, machine-readable
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" report --index        # HTML under $DEMO/data/reports/
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" export csv            # CSV on stdout
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" status                # jobs: media and render pending (no sandbox)
 ```
 
 `demo.yaml` enables lab mode only so the CLI loads the same registry (the committed
@@ -133,7 +144,40 @@ browser are all off in it, so these commands contact nothing. They still write: 
 store applies migrations and housekeeping ([Storage](../concepts/storage.md)), and
 `report` writes its HTML into the demo directory.
 
-Delete `/tmp/bs-demo` when you are done. It is yours; nothing else refers to it.
+For the browser view, [start the feed and dashboard](../development/dashboard.md#local-quickstart).
+Keep this store while either process uses it. The backend job runner in the demo exits
+after scoring. Pending media or render work is expected without the sandboxes.
+
+## Other development stores
+
+To initialize an **empty** store instead, use a fresh scratch directory and an explicit
+configuration. This example only opens the store and inspects it. It does not launch
+workers. Repeat the last command to inspect the same store.
+
+```sh
+SCRATCH=$(mktemp -d "$HOME/bs-empty.XXXXXXXX") &&
+.venv/bin/python - "$SCRATCH" <<'PYTHON'
+from pathlib import Path
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+with (root / "scratch.yaml").open("x") as stream:
+    yaml.safe_dump({"data_dir": str(root / "data")}, stream)
+PYTHON
+.venv/bin/brandsentinel -c "$SCRATCH/scratch.yaml" status
+```
+
+Opening a store creates missing files, enables WAL, applies migrations and can sweep
+orphaned blobs. Check the absolute path first. Use a fresh location for each experiment.
+Never use production stores, copies of production data or service credentials.
+
+In an explicitly authorized collection, discovery records candidate names and sources.
+Matching and queue processing can create cases, gather evidence and score a bundle under
+a versioned policy. A candidate can remain unscored. Inspect the current bundle, rule
+results and evidence references with `cases show --json`. See the
+[bounded sweep](../development/bounded-sweep.md) for the separate approval boundary.
+The dashboard feed only republishes stored results. It schedules no discovery.
 
 ## The full lab demo (Linux, rootless Docker)
 

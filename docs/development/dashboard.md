@@ -15,7 +15,7 @@ directory is. It runs the engine's own readers (`triage.list_cases`, `triage.loa
 on the snapshot, so it shows the same data `cases show --json` prints, and renders
 server-side with Jinja2 autoescaping and a strict Content Security Policy.
 
-There are three parts, each a separate development entry point:
+There are four parts, each a separate development entry point:
 
 | Part | Module | What it does |
 |---|---|---|
@@ -23,6 +23,143 @@ There are three parts, each a separate development entry point:
 | Automatic feed | `dashboard/feed.py` | publishes a new snapshot when the development store changes (PV5-ISHA) |
 | Static preview | `dashboard/preview.py` | writes the pages as files (PV5-0) |
 | Served dashboard | `dashboard/serve.py`, `app.py`, `holder.py`, `security.py`, `config.py` | serves the same pages on `127.0.0.1` with sign-in (PV5-1) |
+
+## Local quickstart
+
+Run the [offline demo](../guide/demo.md#run-it) first. It installs the dashboard group
+and seeds five synthetic cases. Use the same checkout and non-root account for all
+terminals. Run each block from the repository root with no `BRANDSENTINEL_*` overrides.
+Use only your private demo directory, outside version control. Never use production
+paths or credentials. Keep login tokens, snapshots and collected evidence private.
+
+### Configure and check the port
+
+This writes a development configuration only when missing. It preserves local edits
+on repeat runs. Run this check before each start. If the port is occupied, stop here
+and choose a free port in your own configuration. The dashboard reads a separate
+snapshot directory. Reserve a distinct runtime directory, snapshot root and port
+for each instance.
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+.venv/bin/python - "$DEMO" <<'PYTHON'
+import os
+import socket
+import sys
+from pathlib import Path
+from brandsentinel.dashboard.config import DashboardConfig, load
+
+os.umask(0o077)
+base = Path(sys.argv[1])
+if not (base / "data" / "brandsentinel.db").is_file():
+    raise SystemExit("Run the offline demo first")
+path = base / "dashboard.json"
+if not path.exists():
+    config = DashboardConfig(
+        snapshot_root=str(base / "snapshots"), publisher_uid=os.geteuid(),
+        runtime_dir=str(base / "runtime"), development=True,
+        host="127.0.0.1", port=18772, refresh_seconds=2,
+    )
+    with path.open("x") as stream:
+        stream.write(config.model_dump_json(indent=2))
+config = load(str(path))
+with socket.socket() as probe:
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind((config.host, config.port))
+print(config.origin)
+PYTHON
+```
+
+### Terminal 1 — automatic feed
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+.venv/bin/python -m brandsentinel.dashboard.feed \
+    --data-dir "$DEMO/data" --root "$DEMO/snapshots" \
+    --policy config/policy.yaml --registry registry/lab-overlay.yaml --interval 10
+```
+
+Wait for `feed: published`. The feed builds under `.incoming`, seals the snapshot,
+renames it and atomically replaces `CURRENT`. The server validates the new snapshot
+before swapping it in. The last valid snapshot remains available on failure.
+Leave this process running. Only one feed should publish to this root.
+
+The demo pipeline loads the base registry plus the synthetic overlay. The feed takes
+one registry file for display and provenance. Use the Lumina overlay here to display
+the fixture brand. Keep the default `development` snapshot mode for same-owner serving,
+even though the demo CLI uses lab settings. For other authorized development data use
+its actual registry and policy files. These arguments cannot change stored scores.
+
+### Terminal 2 — frontend
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+.venv/bin/python -m brandsentinel.dashboard.serve --config "$DEMO/dashboard.json"
+```
+
+Open the printed origin (default `http://127.0.0.1:18772/`) in a dedicated browser
+profile and select **Launch workspace** to reach sign-in. Use the literal address,
+including the port. Cookies for the same host can span ports, so keep other local
+apps in another profile. Read the current one-time token privately
+in a third terminal and paste it into the login form. Keep it out of URLs and logs.
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+cat "$DEMO/runtime/login-token"
+```
+
+Today summarizes review work. Open Queue and follow a case number to see the reasons
+and evidence. Look up and Watchlist search the snapshot. Overview and Coverage &
+Health summarize stored observations and gaps. Knowledge Center explains the terms.
+The fixture cases are manual submissions, so discovery-specific lists can be empty.
+
+### Verify a change without restarting
+
+Leave Queue open. In terminal 3, record an analyst observation on **synthetic case 1
+only**. This adds a verdict without fetching anything or changing the policy decision.
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases label 1 --verdict unsure --by demo
+.venv/bin/brandsentinel -c "$DEMO/demo.yaml" cases show --json 1
+```
+
+Within about 25 seconds on an idle machine, look for another `feed: published`
+and `unsure` in the Queue's Analyst verdict column. The feed checks every 10 seconds,
+the server checks every 2 seconds and the page polls every 10 seconds. If a form has
+focus, use the offered reload button. For a repeat demonstration on this fixture,
+alternate between `unsure` and `suspicious`. Equal exported data can be skipped.
+
+### Inspect and restart
+
+```sh
+DEMO="$HOME/.brandsentinel-demo"
+cat "$DEMO/snapshots/CURRENT"
+.venv/bin/python -m json.tool "$DEMO/snapshots/FEED"
+```
+
+Compare the pointer with `snapshot_id` in FEED. The timestamps are Unix seconds.
+`checked_at` advances on healthy polls even when `published_at` stays unchanged.
+In the signed-in browser, open `/feed` for the served ID, published ID, state and
+error code. Automatic refresh is implemented. Scheduled external discovery is not.
+Any real collection requires separate explicit authorization.
+
+Stop your feed with Ctrl+C and watch for **stopped** while the server continues
+serving the last snapshot. Stop your server with Ctrl+C. Repeat the port check, then the two
+terminal commands, feed first. Reuse the store and configuration. Sign in again
+after a server restart.
+
+### Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Old data or scores | Compare the CLI's `cases show --json` with the case page. Check that `demo.yaml` names the feed's data directory and `dashboard.json` names its root. Restart the feed to republish. A fresh snapshot preserves old policy decisions. |
+| Wrong registry or policy | Check the feed arguments against the files used for the run and the policy version and registry digest in the current snapshot's `manifest.json`. Restart with matching inputs after changing files. Never edit a sealed snapshot. |
+| Manual, stopped or stale | Check the feed terminal, FEED and the clock. A missing or invalid heartbeat gives manual status. A delayed heartbeat or mismatched IDs can give stale status. Wait for the next tick or restart the feed. |
+| Error or refused | Read the code on `/feed`. Check ownership, real directories without symlinks, space for the private copy and snapshot, and whether writes are continuous. Let transient changes retry. |
+| Disconnected or signed out | Check the server terminal and `/healthz` on the configured origin. Reopen the page and sign in after restart. A successful login rotates the token. After five failures wait 30 seconds and read the new token. |
+| Port occupied | Leave the other listener alone. Choose a free port in your private `dashboard.json` and use the matching URL. Never share another server's runtime directory. |
+| No snapshot or incompatible schema | Check `/readyz`. Use feed and server from the same revision and environment. Publish into a fresh sibling root and update both configurations if needed. For an incompatible source schema, create a fresh synthetic demo. Reload an initial 503 page after publication. |
 
 ## Reduced snapshot (`bs-dashboard-snapshot/1`)
 
@@ -289,7 +426,7 @@ file, and it must not run as the publisher. The command refuses root.
 `GET /watchlist` (optionally `?brand=` and `?kind=`), `GET /health`, `GET /knowledge`,
 `GET /cases/{id}`, `GET /partials/queue` (an
 htmx partial; needs `HX-Request`), `GET /static/…` (a fixed allowlist of package files),
-`GET /healthz`, `GET /readyz` (503 without a valid snapshot), `GET /login` and
+`GET /feed` (authenticated), `GET /healthz`, `GET /readyz` (503 without a valid snapshot), `GET /login` and
 `POST /login`. GET routes also answer HEAD. Any other method gets 405. Without a session,
 every path except the public ones (`/` exactly, `/login`, `/healthz`, `/readyz`, `/static/…`) redirects to
 sign-in (htmx requests get 401); with one, any other path gets a 404 page. A parameter
@@ -352,7 +489,7 @@ dashboard only, or a dedicated loopback address that no other service uses.
 ```sh
 python -m brandsentinel.dashboard.feed --data-dir /abs/dev/store/data \
     --root /abs/snapshot/root --policy /abs/policy.yaml --registry /abs/registry.yaml \
-    --code-commit <hex commit> --interval 10
+    --interval 10
 ```
 
 It keeps the dashboard current while development observations change, with the exporter
